@@ -5,7 +5,7 @@ $out = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 Push-Location $PSScriptRoot
 try {
-    $sources = 'Desk.cs','Physics.cs','Lab.cs','Connections.cs'
+    $sources = 'Desk.cs','Physics.cs','Lab.cs','Connections.cs','Instant.cs','Rods.cs','Intro.cs','Energy.cs'
     & $compiler /nologo /codepage:65001 /optimize+ /target:winexe /main:Desk "/out:$out\力学实验室.exe" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
     Copy-Item '使用说明.md' -Destination $out
@@ -15,6 +15,23 @@ try {
         Set-Location $out
         & .\verify.exe --check
         if ($LASTEXITCODE -ne 0) { throw 'Sandbox checks failed' }
+    }
+    $launcher = Join-Path $PSScriptRoot '力学实验室-自由搭建版.exe'
+    if (Test-Path -LiteralPath $launcher -PathType Leaf) {
+        $program = Join-Path $out '力学实验室.exe'
+        try {
+            Copy-Item -LiteralPath $program -Destination $launcher -Force
+        } catch [System.IO.IOException] {
+            if (($_.Exception.HResult -band 0xffff) -ne 32) { throw }
+            $backup = Join-Path $out ("previous-" + [Guid]::NewGuid() + ".exe")
+            Move-Item -LiteralPath $launcher -Destination $backup
+            try {
+                Copy-Item -LiteralPath $program -Destination $launcher
+            } catch {
+                Move-Item -LiteralPath $backup -Destination $launcher
+                throw
+            }
+        }
     }
 } finally {
     Pop-Location

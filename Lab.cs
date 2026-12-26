@@ -11,7 +11,8 @@ using System.Collections.Generic;
 class Lab:Form {
     static Color ink=Color.FromArgb(27,45,67), teal=Color.FromArgb(0,123,119),
         blue=Color.RoyalBlue, orange=Color.Chocolate, muted=Color.SlateGray,
-        grid=Color.FromArgb(222,231,239);
+        grid=Color.Tan, paper=Color.FromArgb(249,242,217);
+    Button add;
     Panel side=new Panel();
     ComboBox tracks=new ComboBox(),metric=new ComboBox(),speed=new ComboBox(),span=new ComboBox();
     NumericUpDown[] inputs=new NumericUpDown[9];
@@ -30,7 +31,7 @@ class Lab:Form {
     }
     Button Btn(Control parent,string title,int x,int y,int width,Action action,bool primary=false){
         var b=new Button{Text=title,Bounds=new Rectangle(x,y,width,34),FlatStyle=FlatStyle.Flat,
-            BackColor=primary?teal:Color.White,ForeColor=primary?Color.White:ink,Cursor=Cursors.Hand};
+            BackColor=primary?teal:paper,ForeColor=primary?Color.White:ink,Cursor=Cursors.Hand};
         b.FlatAppearance.BorderColor=primary?teal:grid;
         b.Click+=delegate{action();};parent.Controls.Add(b);return b;
     }
@@ -46,45 +47,42 @@ class Lab:Form {
         Text="力学实验室   /   斜面 · 弹簧 · 摩擦";
         Font=new Font("Microsoft YaHei UI",10); ForeColor=ink;
         DoubleBuffered=true; ResizeRedraw=true; AutoScaleMode=AutoScaleMode.None;
-        BackColor=Color.FromArgb(241,245,249);
+        BackColor=paper;
         MinimumSize=new Size(1030,690);ClientSize=new Size(1180,775);
         StartPosition=FormStartPosition.CenterScreen;
-        side.Dock=DockStyle.Left;side.Width=292;side.AutoScroll=true;side.BackColor=Color.White;Controls.Add(side);
+        side.Dock=DockStyle.Left;side.Width=292;side.AutoScroll=true;side.BackColor=paper;Controls.Add(side);
         LabelAt("实验场景   /   独立保存当前进度",16,teal);
         Combo(side,tracks,16,47,244,null);
         tracks.SelectedIndexChanged+=delegate{
-            Pause();p=(Track)tracks.SelectedItem;if(p!=null)Sync();
+            Pause();p=(Track)tracks.SelectedItem;
+            SetSceneEnabled(p!=null);
+            if(p!=null)Sync();
         };
-        Btn(side,"新增斜面",16,83,118,delegate{Add(new Track(),"斜面");});
+        add=Btn(side,"新增斜面",16,83,118,delegate{Add(new Track(),"斜面");});
         Btn(side,"移除当前",142,83,118,delegate{
-            if(tracks.Items.Count<2)return;
+            if(tracks.Items.Count==0)return;
             int i=tracks.SelectedIndex;
             tracks.Items.RemoveAt(i); tracks.SelectedIndex=Math.Min(i,tracks.Items.Count-1);
         });
-        LabelAt("新增预设",131,teal);
-        Btn(side,"撤去拉力",16,158,118,Spring);
-        Btn(side,"临界静止",142,158,118,delegate{
-            Add(new Track{Angle=45,Static=1,Kinetic=.5},"临界静止");
-        });
-        LabelAt("参数   /   正方向沿坡向上",207,teal);
+        LabelAt("参数   /   正方向沿坡向上",137,teal);
         decimal[] low={0,0,0,.01m,0,0,-10000,-100,-100};
         decimal[] high={90,10,10,1000,100,10000,10000,100,100};
         for(int i=0;i<9;i++){
-            int y=238+i*36;
+            int y=168+i*36;
             LabelAt(labels[i],y+3,ink);
             var n=inputs[i]=new NumericUpDown{Minimum=low[i],Maximum=high[i],DecimalPlaces=3,
                 Increment=i==1||i==2?.05m:i==3||i==4||i==7?.1m:1,TextAlign=HorizontalAlignment.Right};
             n.SetBounds(156,y,104,28);side.Controls.Add(n);
             n.Enter+=delegate{n.Select(0,n.Text.Length);};
         }
-        Btn(side,"应用参数并暂停",16,571,244,delegate{Apply(false);},true);
-        Btn(side,"从初值重置",16,613,118,delegate{Apply(true);});
-        Btn(side,"撤去外力",142,613,118,delegate{
+        Btn(side,"应用参数并暂停",16,501,244,delegate{Apply(false);},true);
+        Btn(side,"从初值重置",16,543,118,delegate{Apply(true);});
+        Btn(side,"撤去外力",142,543,118,delegate{
             Pause();p.Change(delegate{p.Force=0;});inputs[6].Value=0;Invalidate();
         });
-        LabelAt("初值仅在重置时生效，k = 0 关闭弹簧",659,muted);
-        Btn(side,"导出当前轨迹 CSV",16,695,244,Export);
-        side.AutoScrollMinSize=new Size(0,748);
+        LabelAt("初值仅在重置时生效，k = 0 关闭弹簧",589,muted);
+        Btn(side,"导出当前轨迹 CSV",16,625,244,Export);
+        side.AutoScrollMinSize=new Size(0,678);
         play=Btn(this,"开始",314,17,94,Toggle,true);
         Btn(this,"+ 1 ms",416,17,82,delegate{Pause();Advance(.001);});
         Btn(this,"+ 10 ms",506,17,86,delegate{Pause();Advance(.01);});
@@ -100,10 +98,13 @@ class Lab:Form {
             while(carry>=.001){p.Step(.001);carry-=.001;if(++ticks%5==0)p.Record();}
             Invalidate();
         };
-        Spring();
+        SetSceneEnabled(false);
     }
     int ticks;
-    void Spring(){Add(new Track{Angle=0,Static=0,Kinetic=0,K=20,X0=.5,Force=10},"弹簧平衡");}
+    void SetSceneEnabled(bool enabled){
+        foreach(Control control in side.Controls)control.Enabled=control==add||enabled;
+        foreach(Control control in Controls)if(control!=side)control.Enabled=enabled;
+    }
     void Add(Track t,string title){
         t.Name=(++count).ToString("00")+"    "+title;t.Reset();
         tracks.Items.Add(t);tracks.SelectedItem=t;
@@ -199,12 +200,15 @@ class Lab:Form {
         g.Restore(state);
     }
     protected override void OnPaint(PaintEventArgs e){
-        base.OnPaint(e);if(p==null)return;
+        base.OnPaint(e);
+        if(p==null){
+            Txt(e.Graphics,"点击左侧「新增斜面」开始设置实验参数。",320,78,ink,13);
+            return;
+        }
         Graphics g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
         int l=314,w=ClientSize.Width-l-20,h=ClientSize.Height;
         int mid=66+Math.Min(350,(h-300)/2+38),split=l+w-263;
         Sample s=p.Read();
-        g.FillRectangle(Brushes.White,l,66,w,mid-66);
         Txt(g,"θ  "+F(p.Angle)+"°     μs  "+F(p.Static)+"     μk  "+F(p.Kinetic),l+14,78,ink);
         Txt(g,"t = "+p.T.ToString("0.000")+" s",split+12,78,teal,12);
         Scene(g,l,105,split-l,mid-141,s);
@@ -219,7 +223,6 @@ class Lab:Form {
             Txt(g,F(data[i])+(i==7?" J":" N"),split+132,yy,colors[i]);
         }
         int y=mid+11;
-        g.FillRectangle(Brushes.White,l,y,w,122);
         string[] heads={"状态","x  (m)","v  (m/s)","a  (m/s²)","弹簧力 (N)","外力 (N)"};
         for(int i=0;i<6;i++)Txt(g,heads[i],l+13+i*w/6,y+8,muted);
         Row(g,l,w,y+35,"当前",s,teal);
@@ -235,7 +238,6 @@ class Lab:Form {
     }
     void Chart(Graphics g,int l,int y,int w,int height){
         int index=Math.Max(0,metric.SelectedIndex);
-        g.FillRectangle(Brushes.White,l,y,w,height);
         Txt(g,quantities[index]+"    /    时间 (s)",l+13,y+8,ink);
         if(p.After!=null)Txt(g,"上次改变  "+p.After.T.ToString("0.000")+" s",l+w-220,y+8,orange);
         double duration=new[]{.1,1,8,30}[Math.Max(0,span.SelectedIndex)];

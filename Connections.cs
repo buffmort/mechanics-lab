@@ -7,7 +7,25 @@ sealed class LinkEnd {
     public Block Body;
     public PointF Anchor;
     public bool Pulley;
-    public PointF Point { get {return Body==null?Anchor:Body.Center;} }
+    public Rail Support;
+    public double Fraction;
+    public bool Free;
+    public PointF Offset;
+    public PointF Point {
+        get {
+            if(Support!=null)return Support.At(Support.L*Fraction);
+            if(Body==null)return Anchor;
+            double angle=Body.Air?0:Body.R.Angle*Math.PI/180;
+            var center=Body.Center;
+            return new PointF((float)(center.X+Offset.X*Math.Cos(angle)+Offset.Y*Math.Sin(angle)),
+                              (float)(center.Y-Offset.X*Math.Sin(angle)+Offset.Y*Math.Cos(angle)));
+        }
+    }
+    public void Mount(PointF position,Rail rail){
+        Anchor=position;
+        Support=rail;
+        if(rail!=null)Fraction=Math.Max(0,Math.Min(1,rail.Along(position)/rail.L));
+    }
 
     public double Along(double x,double y) {
         if(Body==null)return 0;
@@ -54,6 +72,8 @@ sealed class Connection {
     public ConnectionKind Kind;
     public double Length,K=30,Damping=0,Load;
     public LinkEnd Wheel;
+    public bool Hinged {get{return Kind==ConnectionKind.Rod&&(A.Pulley||B.Pulley);}}
+    public string Title {get{return Hinged?"拉杆":Name(Kind);}}
     public double Distance {get{return Wheel==null?DistanceBetween(A.Point,B.Point)/80:
         (DistanceBetween(A.Point,Wheel.Point)+DistanceBetween(B.Point,Wheel.Point))/80;}}
     public void Direction(LinkEnd end,out double x,out double y){
@@ -70,7 +90,7 @@ sealed class Connection {
         double x=b.X-a.X,y=b.Y-a.Y;return Math.Sqrt(x*x+y*y);
     }
     public static string Name(ConnectionKind kind){
-        return kind==ConnectionKind.Spring?"弹簧":kind==ConnectionKind.Rope?"细绳":"刚性杆";
+        return kind==ConnectionKind.Spring?"弹簧":kind==ConnectionKind.Rope?"细绳":"轻杆";
     }
     bool Axis(out double x,out double y,out double length){
         var from=A.Point;var to=B.Point;
@@ -107,6 +127,7 @@ sealed class Connection {
     }
     public void Solve(double dt){
         if(Kind==ConnectionKind.Spring)return;
+        if(Kind==ConnectionKind.Rod&&(A.Free||B.Free))return;
         if(Wheel!=null){SolvePulley(dt);return;}
         double x,y,length;
         if(!Axis(out x,out y,out length))return;
