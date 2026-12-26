@@ -1,0 +1,14 @@
+*.exe
+*.dll
+*.pdb
+*.zip
+*.csv
+*.png
+!force.png
+中间产物/
+dist/
+bin/
+obj/
+.vs/
+.idea/
+*.user
