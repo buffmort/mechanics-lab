@@ -108,19 +108,6 @@ partial class Desk {
    g.DrawEllipse(link==selectedLink?Pens.Firebrick:Pens.Black,p.X-4,p.Y-4,8,8);
   }
  }
- void FollowFreeEnds(){
-  foreach(var link in connections){
-   if(link.Kind!=ConnectionKind.Rod||link.A.Free==link.B.Free)continue;
-   var end=link.A.Free?link.A:link.B;
-   var pivot=Pivot(link,end);
-   var point=end.Point;
-   double distance=Dist(point,pivot);
-   if(distance<.001)continue;
-   double ratio=link.Length*80/distance;
-   end.Anchor=new PointF((float)(pivot.X+(point.X-pivot.X)*ratio),
-                         (float)(pivot.Y+(point.Y-pivot.Y)*ratio));
-  }
- }
  void CheckRods(){
   blocks.Clear();rails.Clear();connections.Clear();points.Clear();
   manualZoom=false;
@@ -157,6 +144,9 @@ partial class Desk {
   OnMouseMove(new MouseEventArgs(MouseButtons.Left,0,530,435,0));
   OnMouseUp(new MouseEventArgs(MouseButtons.Left,1,530,435,0));
   if(rod.B.Body!=body||rod.B.Offset.X!=-20)throw new Exception("Surface attachment");
+  OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,530,435,0));
+  if(drag!=9||movingEnd!=rod.B)throw new Exception("Reselect attached rod end");
+  OnMouseUp(new MouseEventArgs(MouseButtons.Left,1,530,435,0));
   angleFields[rod.B].Value=45;
   if(Math.Abs(AngleOf(rod,rod.B)-45)>.001)throw new Exception("Surface angle");
   var length=rod.Length;

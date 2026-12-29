@@ -24,6 +24,7 @@ partial class Desk {
   FitCanvas();
  }
  void ResetEnergy(){
+  DropWorker();
   readings.Clear();energySteps=0;
   if(!energyVisible||blocks.Count==0)return;
   energyZero=blocks.Max(o=>(double)o.Center.Y);
@@ -40,32 +41,11 @@ partial class Desk {
   }
   readings.Add(MeasureEnergy(energyZero));
  }
- void SampleEnergy(){
-  if(!energyVisible||blocks.Count==0)return;
-  if(++energySteps<10)return;
-  energySteps=0;
-  readings.Add(MeasureEnergy(energyZero));
-  if(readings.Count>401)readings.RemoveAt(0);
- }
  struct EnergyReading {
   public double Kinetic,Gravity,Elastic;
   public double Total {get{return Kinetic+Gravity+Elastic;}}
  }
- EnergyReading MeasureEnergy(double zero){
-  var result=new EnergyReading();
-  foreach(var body in blocks){
-   var p=body.P;
-   double speedSquared=body.Air?body.VX*body.VX+body.VY*body.VY:p.V*p.V;
-   result.Kinetic+=.5*p.Mass*speedSquared;
-   result.Gravity+=p.Mass*p.G*(zero-body.Center.Y)/80;
-   result.Elastic+=.5*p.K*p.X*p.X;
-  }
-  foreach(var link in connections)if(link.Kind==ConnectionKind.Spring){
-   double extension=link.Distance-link.Length;
-   result.Elastic+=.5*link.K*extension*extension;
-  }
-  return result;
- }
+ EnergyReading MeasureEnergy(double zero){return Simulation.MeasureEnergy(blocks,connections,zero);}
  void DrawEnergy(Graphics g,int right){
   int left=CanvasLeft+12,top=CanvasBottom+8;
   g.DrawLine(Pens.Tan,CanvasLeft,top-4,right-9,top-4);

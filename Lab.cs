@@ -100,6 +100,10 @@ class Lab:Form {
         };
         SetSceneEnabled(false);
     }
+    protected override void Dispose(bool disposing){
+        if(disposing)timer.Dispose();
+        base.Dispose(disposing);
+    }
     int ticks;
     void SetSceneEnabled(bool enabled){
         foreach(Control control in side.Controls)control.Enabled=control==add||enabled;
@@ -245,7 +249,7 @@ class Lab:Form {
         int first=p.History.Count-1;
         while(first>0 && p.History[first-1].T>=start)first--;
         double max=.00001;
-        for(int i=first;i<p.History.Count;i++)max=Math.Max(max,Math.Abs(p.History[i].Values[index]));
+        for(int i=first;i<p.History.Count;i++)max=Math.Max(max,Math.Abs(p.History[i].ValueAt(index)));
         int left=l+85,right=l+w-39,top=y+45,bottom=y+height-32;
         Func<double,float> px=t=>left+(float)((t-start)/duration*(right-left));
         Func<double,float> py=v=>top+(float)((1-v/max)*.5*(bottom-top));
@@ -261,7 +265,7 @@ class Lab:Form {
         if(p.After!=null && p.After.T>=start)Line(g,orange,px(p.After.T),top,px(p.After.T),bottom);
         var points=new List<PointF>();
         for(int i=first;i<p.History.Count;i++){
-            var s=p.History[i];points.Add(new PointF(px(s.T),py(s.Values[index])));
+            var s=p.History[i];points.Add(new PointF(px(s.T),py(s.ValueAt(index))));
         }
         if(points.Count>1)using(var pen=new Pen(teal,2))g.DrawLines(pen,points.ToArray());
         var last=points[points.Count-1];

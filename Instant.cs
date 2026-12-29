@@ -30,7 +30,7 @@ partial class Desk {
   Invalidate();
  }
  void ConfigureChange(){
-  timer.Stop();
+  PausePhysics();
   if(changePanel!=null){CloseChangePanel();return;}
   if(b==null){note.Text="先选中物块或小球，再点「外力突变」。";return;}
   if(connections.Any(c=>c.Kind!=ConnectionKind.Spring)){
@@ -56,7 +56,7 @@ partial class Desk {
    pendingChange=new ForceChange{Body=b,Remaining=(int)delay.Value,Force=(double)force.Value,Angle=(double)angle.Value};
    CloseChangePanel();
    if(pendingChange.Remaining==0)ApplyChange();
-   else{Mode(0);timer.Start();}
+   else{Mode(0);elapsed.Restart();timer.Start();}
   };
   note.Text="设置突变时间和外力，点击执行。";
   Invalidate();
@@ -88,7 +88,7 @@ partial class Desk {
   return result;
  }
  void ApplyChange(){
-  timer.Stop();
+  PausePhysics();
   var change=pendingChange;
   pendingChange=null;
   b=change.Body;

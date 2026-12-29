@@ -28,6 +28,8 @@ class Check {
         using(var lab=new Lab()){
             lab.Opacity=0;lab.ShowInTaskbar=false;lab.Show();
             foreach(Control c in lab.Controls)if(c is Panel)
+                foreach(Control b in c.Controls)if(b.Text=="新增斜面")((Button)b).PerformClick();
+            foreach(Control c in lab.Controls)if(c is Panel)
                 foreach(Control b in c.Controls)if(b.Text=="撤去外力")((Button)b).PerformClick();
             foreach(Control b in lab.Controls)if(b.Text=="+ 10 ms")((Button)b).PerformClick();
             using(var bitmap=new Bitmap(lab.Width,lab.Height)){

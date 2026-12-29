@@ -6,8 +6,10 @@ using System.Linq;
 using System.Drawing.Drawing2D;
 
 class Rail {
+ public Rail Fork(){return (Rail)MemberwiseClone();}
  public PointF A,B;
- public bool Wall;
+ public bool Wall,Floor,Belt;
+ public double Speed,Phase;
  public double S=.4,D=.3,E=.5;
  public float L {get{return (float)Math.Sqrt(Math.Pow(B.X-A.X,2)+Math.Pow(B.Y-A.Y,2));}}
  public double Angle {get{return Math.Atan2(A.Y-B.Y,B.X-A.X)*180/Math.PI;}}
@@ -17,9 +19,15 @@ class Rail {
  public float Along(PointF p){return ((p.X-A.X)*(B.X-A.X)+(p.Y-A.Y)*(B.Y-A.Y))/L;}
 }
 class Block {
- public readonly List<PointF> Trail=new List<PointF>();
- public int TrailSteps;
- public void ClearTrail(){Trail.Clear();TrailSteps=0;}
+ public List<PointF> Trail=new List<PointF>();
+ public int TrailSteps,TrailRevision;
+ public Block Fork(){
+  var copy=(Block)MemberwiseClone();
+  copy.P=P.Fork();
+  copy.Trail=new List<PointF>(Trail);
+  return copy;
+ }
+ public void ClearTrail(){Trail.Clear();TrailSteps=0;TrailRevision++;}
  public Rail R,Start;
  public Track P=new Track();
  public double Origin,Initial;
@@ -46,7 +54,7 @@ class Block {
  }
  public double Pos{get{return Origin+P.X*80;}}
  public double? SurfaceMu;
- public void Bind(){P.Angle=R.Angle;P.Static=SurfaceMu??R.S;P.Kinetic=SurfaceMu??R.D;}
+ public void Bind(){P.SurfaceSpeed=R.Speed;P.Angle=R.Angle;P.Static=SurfaceMu??R.S;P.Kinetic=SurfaceMu??R.D;}
  public void Reset(){ClearTrail();LinkX=LinkY=P.LinkAlong=P.LinkNormal=0;Air=StartAir;R=Start;Origin=Initial;Bind();P.Reset();if(Air){Flight=AirStart;VX=P.V0;VY=0;}}
 }
 partial class Desk:Form{
@@ -61,20 +69,23 @@ partial class Desk:Form{
  bool analysis;
  double axisAngle;
  int forceIndex,forceOffset;
+ Block forceBody;
+ string chosenForce;
+ Connection chosenConnection;
 
  Rail r;Block b;
  Color paper=Color.FromArgb(249,242,217),ink=Color.FromArgb(48,45,36),red=Color.FromArgb(157,57,38);
  Timer timer=new Timer{Interval=16};
  int mode,drag;
  PointF down,now,oldA,oldB;
- Button[] tools=new Button[12];
+ Button[] tools=new Button[14];
  Button[] groups=new Button[3];
  bool[] expanded={true,true,true};
  bool wide=true;
  int CanvasLeft {get{return wide?158:62;}}
  Button toggleTools;
- readonly string[] toolNames={"选择","画平面","放物块","弹簧","细绳","轻杆","定点","定滑轮","拼接","外力","画墙","放小球"};
- readonly int[][] categories={new[]{1,10,2,11,9,8},new[]{3,4,5},new[]{6,7}};
+ readonly string[] toolNames={"选择","画平面","放物块","弹簧","细绳","轻杆","定点","定滑轮","拼接","外力","画墙","放小球","画地板","传送带"};
+ readonly int[][] categories={new[]{1,12,13,10,2,11,9,8},new[]{3,4,5},new[]{6,7}};
  void LayoutTools(){
   int y=169;
   toggleTools.Text=wide?"收起工具  ‹":"›";
@@ -88,14 +99,30 @@ partial class Desk:Form{
    if(wide)y+=36;
    foreach(int id in categories[i]){
     tools[id].Visible=wide&&expanded[i];
-    tools[id].SetBounds(24,y,108,31);
-    if(wide&&expanded[i])y+=35;
+    tools[id].SetBounds(24,y,108,29);
+    if(wide&&expanded[i])y+=30;
    }
    if(wide)y+=8;
   }
   Invalidate();
  }
- Panel panel=new Panel();
+ sealed class InspectorPanel:Panel {
+  public InspectorPanel(){DoubleBuffered=true;}
+ }
+ readonly Panel panel=new InspectorPanel();
+ readonly Dictionary<int,Font> sceneFonts=new Dictionary<int,Font>();
+ readonly System.Diagnostics.Stopwatch elapsed=new System.Diagnostics.Stopwatch();
+ protected override void Dispose(bool disposing){
+  if(disposing){
+   DropWorker();timer.Dispose();
+   foreach(var font in sceneFonts.Values)font.Dispose();
+   sceneFonts.Clear();
+   var tile=BackgroundImage;
+   BackgroundImage=null;
+   if(tile!=null)tile.Dispose();
+  }
+  base.Dispose(disposing);
+ }
  Label note=new Label();
  bool sync;
  double gravity=9.8;
@@ -110,7 +137,7 @@ partial class Desk:Form{
   using(var d=new Desk()){
    if(args.Contains("--check")){
     try{d.Check();}catch(Exception e){Console.WriteLine(e.Message);Environment.ExitCode=1;}
-   }else Application.Run(d);
+   }else {d.Shown+=delegate{d.CheckUpdate(false);};Application.Run(d);}
   }
  }
  Button Btn(string s,int x,int w,Action act){
@@ -158,22 +185,22 @@ partial class Desk:Form{
   Btn("外力突变",682,106,ConfigureChange);
   Btn("清轨迹",796,82,ClearTrails);
   energyButton=Btn("能量",886,82,ShowEnergy);
-  Btn("空白页",592,82,delegate{if(MessageBox.Show("清空本页所有物体？","空白页",MessageBoxButtons.OKCancel)==DialogResult.OK){rails.Clear();blocks.Clear();connections.Clear();points.Clear();selectedPoint=null;selectedLink=null;pendingEnd=null;r=null;b=null;showComparison=false;ResetEnergy();Mode(1);Inspect();}});
-  var run=Btn("开始",24,80,delegate{showComparison=false;Mode(0);timer.Start();});
+  Btn("空白页",592,82,delegate{if(MessageBox.Show("清空本页所有物体？","空白页",MessageBoxButtons.OKCancel)==DialogResult.OK){rails.Clear();blocks.Clear();connections.Clear();points.Clear();pendingChange=null;stepCarry=0;FitCanvas();selectedPoint=null;selectedLink=null;pendingEnd=null;r=null;b=null;showComparison=false;ResetEnergy();Mode(1);Inspect();}});
+  var run=Btn("开始",24,80,delegate{showComparison=false;Mode(0);elapsed.Restart();timer.Start();});
   run.BackColor=ink;run.ForeColor=paper;
-  Btn("暂停",112,76,delegate{timer.Stop();Invalidate();});
-  Btn("+ 1 ms",196,84,delegate{timer.Stop();Tick(1);});
+  Btn("暂停",112,76,delegate{PausePhysics();Invalidate();});
+  Btn("+ 1 ms",196,84,delegate{PausePhysics();Tick(1);});
   Btn("复位",288,76,ResetScene);
-  Btn("实验 / 曲线",382,116,delegate{timer.Stop();new Lab().Show();});
-  panel.BackColor=Color.Transparent;panel.Size=new Size(238,465);Controls.Add(panel);
-  note.BackColor=Color.Transparent;note.ForeColor=red;note.Size=new Size(960,26);Controls.Add(note);
+  Btn("实验 / 曲线",382,116,delegate{PausePhysics();new Lab().Show();});
+  panel.BackColor=paper;panel.Location=new Point(ClientSize.Width-248,192);panel.Width=238;panel.Anchor=AnchorStyles.Top|AnchorStyles.Right;Controls.Add(panel);
+  note.Location=new Point(25,ClientSize.Height-39);note.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;note.BackColor=paper;note.ForeColor=red;note.Size=new Size(960,26);Controls.Add(note);
   var speed=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,BackColor=paper,Width=100};
   speed.Items.AddRange(new object[]{"0.1×","0.25×","0.5×","1×","2×","4×"});speed.SelectedIndex=3;
   speed.SelectedIndexChanged+=delegate{simSpeed=new[]{.1,.25,.5,1,2,4}[speed.SelectedIndex];};
   speed.Location=new Point(680,22);Controls.Add(speed);
   var grav=new NumericUpDown{Minimum=0,Maximum=100,DecimalPlaces=2,Increment=.1m,Value=9.8m,Width=82,BackColor=paper};
   grav.Anchor=AnchorStyles.Top|AnchorStyles.Right;grav.Location=new Point(ClientSize.Width-110,22);
-  grav.ValueChanged+=delegate{timer.Stop();gravity=(double)grav.Value;foreach(var o in blocks)o.P.G=gravity;UpdateContactForces();ResetEnergy();Invalidate();};
+  grav.ValueChanged+=delegate{PausePhysics();gravity=(double)grav.Value;foreach(var o in blocks)o.P.G=gravity;UpdateContactForces();ResetEnergy();Invalidate();};
   Controls.Add(grav);
   forceView.Text="受力箭头";forceView.AutoSize=true;forceView.Location=new Point(810,23);forceView.CheckedChanged+=delegate{Invalidate();};Controls.Add(forceView);
   trailView.Text="轨迹";trailView.AutoSize=true;trailView.Location=new Point(438,23);
@@ -181,13 +208,21 @@ partial class Desk:Form{
   trailView.CheckedChanged+=delegate{ClearTrails();};
   velocityView.CheckedChanged+=delegate{Invalidate();};
   Controls.Add(trailView);Controls.Add(velocityView);
-  timer.Tick+=delegate{stepCarry+=16*simSpeed;int steps=(int)stepCarry;stepCarry-=steps;if(steps>0)Tick(steps);};
+  Btn("检查更新",976,90,()=>CheckUpdate(true));
+  timer.Tick+=delegate{PumpPhysics();};
   Mode(1);Inspect();
+ }
+ int NextSteps(){
+   double ms=Math.Min(80,elapsed.Elapsed.TotalMilliseconds);
+   elapsed.Restart();
+   stepCarry+=ms*simSpeed;int steps=(int)stepCarry;stepCarry-=steps;return steps;
  }
  void ResetScene(){
   showComparison=false;
   pendingChange=null;
-  timer.Stop();
+  stepCarry=0;
+  PausePhysics();
+  foreach(var rail in rails)rail.Phase=0;
   foreach(var o in blocks)o.Reset();
   foreach(var link in connections)link.Load=0;
   if(b!=null)r=b.Air?null:b.R;
@@ -196,6 +231,7 @@ partial class Desk:Form{
   Inspect();
  }
  void ClearTrails(){
+  DropWorker();
   foreach(var o in blocks)o.ClearTrail();
   Invalidate();
  }
@@ -222,8 +258,10 @@ partial class Desk:Form{
  void Mode(int i){
   CloseChangePanel();
   if(i!=0)showComparison=false;
-  timer.Stop();mode=i;pendingEnd=pendingWheel=null;jointRail=null;
+  PausePhysics();mode=i;pendingEnd=pendingWheel=null;jointRail=null;
   for(int j=0;j<tools.Length;j++){tools[j].BackColor=i==j?red:paper;tools[j].ForeColor=i==j?paper:ink;}
+  if(i==13){note.Text="拖出传送带，按 Shift 水平绘制。带速正值向右，负值向左。";Invalidate();return;}
+  if(i==12){note.Text="拖出水平地板，θ 固定为 0°，可调整长度、摩擦和恢复系数。";Invalidate();return;}
   if(i==11){
    note.Text="点击空白处放小球，点击平面让小球贴着平面。右栏可调半径、质量和初速度。";
    Invalidate();return;
@@ -252,7 +290,7 @@ partial class Desk:Form{
   b=new Block{Start=reference,StartAir=true,AirStart=center,Radius=radius};b.P.G=gravity;b.Reset();blocks.Add(b);r=null;
  }
  void Delete(){
-  timer.Stop();
+  PausePhysics();
   showComparison=false;
   if(selectedPoint!=null){
    connections.RemoveAll(c=>c.A==selectedPoint||c.B==selectedPoint||c.Wheel==selectedPoint);
@@ -264,46 +302,15 @@ partial class Desk:Form{
    connections.RemoveAll(c=>c.A.Support==r||c.B.Support==r||c.Wheel!=null&&c.Wheel.Support==r);
    blocks.RemoveAll(o=>o.R==r||o.Start==r);rails.Remove(r);r=null;}
   connections.RemoveAll(c=>(c.A.Body!=null&&!blocks.Contains(c.A.Body))||(c.B.Body!=null&&!blocks.Contains(c.B.Body)));
+  if(pendingChange!=null&&!blocks.Contains(pendingChange.Body))pendingChange=null;
+  pendingEnd=pendingWheel=null;jointRail=null;
   b=null;UpdateSpringForces();ResetEnergy();Inspect();
  }
- void UpdateSpringForces(){
-  FollowFreeEnds();
-  foreach(var o in blocks){o.LinkX=o.LinkY=0;o.P.LinkAlong=o.P.LinkNormal=0;}
-  foreach(var link in connections)link.AddSpringForce();
-  foreach(var o in blocks){
-   double angle=o.R.Angle*Math.PI/180;
-   o.P.LinkAlong=o.LinkX*Math.Cos(angle)-o.LinkY*Math.Sin(angle);
-   o.P.LinkNormal=-o.LinkX*Math.Sin(angle)-o.LinkY*Math.Cos(angle);
-  }
- }
- // Sustained contact on a common surface is a compressive force, separate from impact.
- void UpdateContactForces(){
-  foreach(var o in blocks)o.P.Contact=0;
-  for(int i=0;i<blocks.Count;i++)for(int j=i+1;j<blocks.Count;j++){
-   var a=blocks[i];var z=blocks[j];
-   if(a.Air||z.Air||a.R!=z.R)continue;
-   if(a.Pos>z.Pos){var swap=a;a=z;z=swap;}
-   var left=a.P;var right=z.P;
-   if(Math.Abs(z.Pos-a.Pos-a.Spacing(z))>.0001||Math.Abs(left.V-right.V)>1e-7)continue;
-   var l=left.Read();var h=right.Read();
-   if(l.A<=h.A)continue;
-   double push;
-   if(left.V==0&&right.V==0){
-    double dl=l.Net-l.Friction,dr=h.Net-h.Friction;
-    double low=Math.Max(0,Math.Max(dl-left.Static*l.Normal,-dr-right.Static*h.Normal));
-    double high=Math.Min(dl+left.Static*l.Normal,-dr+right.Static*h.Normal);
-    if(low<=high)push=low;
-    else{
-     double direction=Math.Sign(dl+dr);
-     double al=(dl-direction*left.Kinetic*l.Normal)/left.Mass;
-     double ar=(dr-direction*right.Kinetic*h.Normal)/right.Mass;
-     push=(al-ar)/(1/left.Mass+1/right.Mass);
-    }
-   }else push=(l.A-h.A)/(1/left.Mass+1/right.Mass);
-   if(push>0){left.Contact-=push;right.Contact+=push;}
-  }
- }
- void Tick(int n){
+ Simulation Live(){return new Simulation(blocks,rails,connections);}
+ void UpdateSpringForces(){Live().UpdateSpringForces();}
+ void UpdateContactForces(){Live().UpdateContactForces();}
+ void ResolveBlockCollisions(){Live().ResolveBlockCollisions();}
+ int LimitSteps(int n){
   if(pendingChange!=null){
    if(!blocks.Contains(pendingChange.Body)||connections.Any(c=>c.Kind!=ConnectionKind.Spring)){
     pendingChange=null;
@@ -311,60 +318,22 @@ partial class Desk:Form{
    }
    else{
     n=Math.Min(n,pendingChange.Remaining);
-    pendingChange.Remaining-=n;
    }
   }
-  int subdivisions=1;
-  foreach(var link in connections)if(link.Kind==ConnectionKind.Spring){
-   double inverseMass=(link.A.Body==null?0:1/link.A.Body.P.Mass)+(link.B.Body==null?0:1/link.B.Body.P.Mass);
-   double frequency=Math.Sqrt(link.K*inverseMass);
-   double dampingRate=link.Damping*inverseMass;
-   subdivisions=Math.Max(subdivisions,(int)Math.Ceiling(.001*Math.Max(frequency/.15,dampingRate/.25)));
-  }
-  double dt=.001/subdivisions;
-  if(trailView.Checked)foreach(var o in blocks)if(o.Trail.Count==0)o.Trail.Add(o.Center);
-  for(int i=0;i<n*subdivisions;i++){
-   UpdateSpringForces();
-   UpdateContactForces();
-   foreach(var link in connections)if(link.Kind!=ConnectionKind.Spring)link.Load=0;
-   foreach(var o in blocks){
-   var p=o.P;
-   if(!o.Air&&o.P.LinkNormal+o.P.OutwardForce>o.P.Mass*o.P.G*Math.Cos(o.R.Angle*Math.PI/180)+1e-8)Launch(o);
-   if(o.Air){Fly(o,dt);continue;}
-   double oldX=p.X;
-   PointF oldCenter=o.Center;
-   p.Step(dt);
-   if(ResolveTrackCollision(o,oldX,oldCenter))continue;
-   if(o.Pos>=0&&o.Pos<=o.R.L)continue;
-   bool end=o.Pos>o.R.L;
-   var next=rails.FirstOrDefault(a=>!a.Wall&&a!=o.R&&(end?a.A==o.R.B:a.B==o.R.A));
-   if(next!=null&&p.K==0&&Math.Abs(next.Angle-o.R.Angle)<89){
-    double delta=(next.Angle-o.R.Angle)*Math.PI/180;
-    if(Math.Sign(p.V)*delta<0){
-     Launch(o);continue;
-    }
-    double x=o.Pos-(end?o.R.L:0);o.R=next;o.Bind();o.Origin=x+(end?0:next.L);p.X=0;p.V*=Math.Cos(delta);
-    if(o==b)r=next;
-   }else if(p.K>0){
-    p.X=((end?o.R.L:0)-o.Origin)/80;p.V=0;
-   }else{
-    Launch(o);
-   }
-  }
-   ResolveBlockCollisions();
-   for(int pass=0;pass<8;pass++)foreach(var link in connections)link.Solve(dt);
-   if((i+1)%subdivisions==0)SampleEnergy();
-   if(trailView.Checked&&(i+1)%subdivisions==0){
-    foreach(var o in blocks){
-     if(++o.TrailSteps<100)continue;
-     o.TrailSteps=0;
-     if(o.Trail.Count==600)o.Trail.RemoveAt(0);
-     o.Trail.Add(o.Center);
-    }
-   }
-  }
-  UpdateSpringForces();
-  UpdateContactForces();
+  return n;
+ }
+ void Tick(int n){
+  n=LimitSteps(n);
+  var world=Live();
+  world.Configure(this);
+  world.Advance(n);
+  FinishFrame(world,n);
+ }
+ void FinishFrame(Simulation world,int n){
+  world.Publish(this);
+  foreach(var rail in rails)if(rail.Belt)rail.Phase=(rail.Phase+rail.Speed*n*.08)%28;
+  if(b!=null)r=b.Air?null:b.R;
+  if(pendingChange!=null)pendingChange.Remaining-=n;
   RefreshAngles();
   Invalidate();
   if(pendingChange!=null&&pendingChange.Remaining==0)ApplyChange();
@@ -378,156 +347,8 @@ partial class Desk:Form{
   }
   sync=false;
  }
- void Launch(Block o){
-  double angle=o.R.Angle*Math.PI/180;
-  o.Flight=o.Center;o.Air=true;
-  o.VX=o.P.V*Math.Cos(angle);o.VY=-o.P.V*Math.Sin(angle);
- }
- // Sweep the rectangular block against every other finite segment.
- bool ResolveTrackCollision(Block o,double oldX,PointF oldCenter){
-  var current=o.R;var target=o.Center;
-  Rail hit=null;double first=2;
-  foreach(var a in rails){
-   if(a==current)continue;
-   // Connected forward and backward segments are handled at the joint.
-   if(!a.Wall&&(a.A==current.B||a.B==current.A)&&Math.Abs(a.Angle-current.Angle)<89)continue;
-   double nx=(a.B.Y-a.A.Y)/a.L,ny=-(a.B.X-a.A.X)/a.L;
-   double radius=o.Extent(nx,ny);
-   double d0=(oldCenter.X-a.A.X)*nx+(oldCenter.Y-a.A.Y)*ny;
-   double d1=(target.X-a.A.X)*nx+(target.Y-a.A.Y)*ny;
-   double side=d0>=0?1:-1;
-   double start=side*d0-radius,end=side*d1-radius;
-   if(end>=start||end>0)continue;
-   double f=start<=0?0:start/(start-end);
-   var center=new PointF((float)(oldCenter.X+(target.X-oldCenter.X)*f),(float)(oldCenter.Y+(target.Y-oldCenter.Y)*f));
-   // Finite extent, including the projection of the block along the plane.
-   double tx=(a.B.X-a.A.X)/a.L,ty=(a.B.Y-a.A.Y)/a.L;
-   double extent=o.Extent(tx,ty);
-   double pos=a.Along(center);
-   if(pos+extent<0||pos-extent>a.L||f>=first)continue;
-   first=f;hit=a;
-  }
-  if(hit==null)return false;
-  o.P.X=oldX+(o.P.X-oldX)*Math.Max(0,first-1e-5);
-  o.P.V=-o.P.V*hit.E;
-  if(Math.Abs(o.P.V)<.04)o.P.V=0;
-  return true;
- }
- // Airborne blocks are upright. Resolve contact against each finite plane.
- void Fly(Block o,double dt){
-  var p=o.P;var old=o.Flight;
-  double ax=(p.TangentialForce+o.LinkX)/p.Mass,ay=p.G+(o.LinkY-p.OutwardForce)/p.Mass;
-  var target=new PointF((float)(old.X+80*(o.VX*dt+.5*ax*dt*dt)),(float)(old.Y+80*(o.VY*dt+.5*ay*dt*dt)));
-  o.VX+=ax*dt;o.VY+=ay*dt;p.T+=dt;
-  Rail hit=null;double earliest=2,normalX=0,normalY=0;
-  foreach(var a in rails){
-   double tx=(a.B.X-a.A.X)/a.L,ty=(a.B.Y-a.A.Y)/a.L;
-   double nx=ty,ny=-tx;
-   double d0=(old.X-a.A.X)*nx+(old.Y-a.A.Y)*ny;
-   double d1=(target.X-a.A.X)*nx+(target.Y-a.A.Y)*ny;
-   double side=d0>=0?1:-1;
-   // A body leaving a supporting edge must clear that edge before recontact.
-   if(a==o.R&&(a.Along(old)<0||a.Along(old)>a.L))continue;
-   double radius=o.Extent(nx,ny);
-   double start=side*d0-radius,end=side*d1-radius;
-   if(end>=start||end>0)continue;
-   double f=start<0?0:start/(start-end);
-   var q=new PointF((float)(old.X+(target.X-old.X)*f),(float)(old.Y+(target.Y-old.Y)*f));
-   double pos=a.Along(q),extent=o.Extent(tx,ty);
-   if(pos+extent<0||pos-extent>a.L||f>=earliest)continue;
-   double vn=(o.VX*nx+o.VY*ny)*side;
-   if(vn>=0)continue;
-   hit=a;earliest=f;normalX=side*nx;normalY=side*ny;
-  }
-  if(hit==null){o.Flight=target;return;}
-  double normal=o.VX*normalX+o.VY*normalY;
-  var contact=new PointF((float)(old.X+(target.X-old.X)*earliest),(float)(old.Y+(target.Y-old.Y)*earliest));
-  double distance=(contact.X-hit.A.X)*normalX+(contact.Y-hit.A.Y)*normalY;
-  double gap=o.Extent(normalX,normalY)-distance+.02;
-  o.Flight=new PointF((float)(contact.X+gap*normalX),(float)(contact.Y+gap*normalY));
-  double rebound=-hit.E*normal;
-  // Small normal velocities settle on an upward-facing plane to avoid jitter.
-  double along=hit.Along(contact);
-  if(normalY<-.001&&rebound<.12&&along>=0&&along<=hit.L){
-   o.R=hit;o.Air=false;o.Bind();
-   o.Origin=along;p.X=0;
-   p.V=o.VX*Math.Cos(hit.Angle*Math.PI/180)-o.VY*Math.Sin(hit.Angle*Math.PI/180);
-   if(o==b)r=hit;
-   return;
-  }
-  o.VX+=(rebound-normal)*normalX;
-  o.VY+=(rebound-normal)*normalY;
- }
- // One-dimensional impulse along the shared track. The coefficient of
- // restitution and both masses determine the outgoing velocities.
- void ResolveBlockCollisions(){
-  for(int i=0;i<blocks.Count;i++)for(int j=i+1;j<blocks.Count;j++){
-   var a=blocks[i];var z=blocks[j];
-   if(a.Air||z.Air||a.R!=z.R){ResolveCrossTrack(a,z);continue;}
-   if(a.Pos>z.Pos){var swap=a;a=z;z=swap;}
-   double gap=z.Pos-a.Pos;
-   double spacing=a.Spacing(z);
-   if(gap>=spacing)continue;
-   double ma=a.P.Mass,mz=z.P.Mass;
-   double penetration=(spacing-gap)/80;
-   a.P.X-=penetration*mz/(ma+mz);
-   z.P.X+=penetration*ma/(ma+mz);
-   double relative=a.P.V-z.P.V;
-   if(relative<=0)continue;
-   double impulse=(1+Math.Min(a.E,z.E))*relative/(1/ma+1/mz);
-   a.P.V-=impulse/ma;z.P.V+=impulse/mz;
-  }
- } // SAT contact for bodies on different tracks or in flight. Grounded
- // bodies retain their translational constraint; airborne bodies move in 2D.
- void ResolveCrossTrack(Block a,Block z){
-  double aa=a.Air?0:a.R.Angle*Math.PI/180,az=z.Air?0:z.R.Angle*Math.PI/180;
-  var ca=a.Center;var cz=z.Center;
-  double dx=cz.X-ca.X,dy=cz.Y-ca.Y;
-  double depth=double.PositiveInfinity,nx=0,ny=0;
-  var axes=new List<double>();
-  if(!a.Ball)axes.AddRange(new[]{aa,aa+Math.PI/2});
-  if(!z.Ball)axes.AddRange(new[]{az,az+Math.PI/2});
-  if(a.Ball&&z.Ball)axes.Add(Math.Atan2(-dy,dx));
-  else if(a.Ball||z.Ball){
-   double angle=a.Ball?az:aa;
-   double cos=Math.Cos(angle),sin=Math.Sin(angle);
-   double x=dx*cos-dy*sin,y=dx*sin+dy*cos;
-   if(Math.Abs(x)>20&&Math.Abs(y)>17){
-    x-=Math.Sign(x)*20;y-=Math.Sign(y)*17;
-    axes.Add(angle-Math.Atan2(y,x));
-   }
-  }
-  foreach(double angle in axes){
-   double x=Math.Cos(angle),y=-Math.Sin(angle);
-   double ra=a.Extent(x,y),rz=z.Extent(x,y);
-   double projection=dx*x+dy*y;
-   double overlap=ra+rz-Math.Abs(projection);
-   if(overlap<=0)return;
-   if(overlap<depth){depth=overlap;nx=projection<0?-x:x;ny=projection<0?-y:y;}
-  }
-  double qa=nx*Math.Cos(aa)-ny*Math.Sin(aa),qz=nx*Math.Cos(az)-ny*Math.Sin(az);
-  double wa=(a.Air?1:qa*qa)/a.P.Mass,wz=(z.Air?1:qz*qz)/z.P.Mass;
-  double weight=wa+wz;if(weight<1e-10)return;
-  double va=a.Air?a.VX*nx+a.VY*ny:a.P.V*qa;
-  double vz=z.Air?z.VX*nx+z.VY*ny:z.P.V*qz;
-  double correction=depth/(80*weight);
-  ApplyContact(a,-correction,nx,ny,qa,true);
-  ApplyContact(z,correction,nx,ny,qz,true);
-  if(va<=vz)return;
-  double impulse=(1+Math.Min(a.E,z.E))*(va-vz)/weight;
-  ApplyContact(a,-impulse,nx,ny,qa,false);
-  ApplyContact(z,impulse,nx,ny,qz,false);
- }
- void ApplyContact(Block o,double impulse,double nx,double ny,double projected,bool position){
-  double amount=impulse/o.P.Mass;
-  if(o.Air){
-   if(position)o.Flight=new PointF((float)(o.Flight.X+80*amount*nx),(float)(o.Flight.Y+80*amount*ny));
-   else{o.VX+=amount*nx;o.VY+=amount*ny;}
-  }else if(position)o.P.X+=amount*projected;
-  else o.P.V+=amount*projected;
- }
  readonly Dictionary<LinkEnd,NumericUpDown> angleFields=new Dictionary<LinkEnd,NumericUpDown>();
- PointF Pivot(Connection link,LinkEnd end){
+ static PointF Pivot(Connection link,LinkEnd end){
   return link.Wheel!=null?link.Wheel.Point:(end==link.A?link.B.Point:link.A.Point);
  }
  double AngleOf(Connection link,LinkEnd end){
@@ -585,17 +406,22 @@ partial class Desk:Form{
   Field(label,y,AngleOf(link,end),-180,180,v=>SetAngle(link,end,v));
   angleFields[end]=panel.Controls.OfType<NumericUpDown>().Last();
  }
- void Field(string label,int y,double value,double min,double max,Action<double> set){
+ void Field(string label,int y,double value,double min,double max,Action<double> set,bool displayOnly=false){
   panel.Controls.Add(new Label{Text=label,AutoSize=true,Location=new Point(0,y+3)});
   var box=new NumericUpDown{DecimalPlaces=3,Minimum=(decimal)min,Maximum=(decimal)max,Increment=label.StartsWith("μ")||label.StartsWith("恢复")?.05m:1,
    Value=(decimal)Math.Max(min,Math.Min(max,value)),BackColor=paper,ForeColor=ink,BorderStyle=BorderStyle.FixedSingle};
   box.SetBounds(117,y,107,28);panel.Controls.Add(box);
-  box.Enter+=delegate{box.Select(0,box.Text.Length);timer.Stop();};
-  box.ValueChanged+=delegate{if(!sync){timer.Stop();set((double)box.Value);UpdateContactForces();ResetEnergy();Invalidate();}};
+  box.Enter+=delegate{box.Select(0,box.Text.Length);if(!displayOnly)PausePhysics();};
+  box.ValueChanged+=delegate{if(!sync){if(!displayOnly)PausePhysics();set((double)box.Value);if(!displayOnly){UpdateSpringForces();UpdateContactForces();ResetEnergy();}Invalidate();}};
  }
  void Inspect(){
   CloseChangePanel();
   if(b==null||b!=comparisonBody)showComparison=false;
+  if(b!=forceBody){
+   forceBody=b;forceOffset=forceIndex=0;
+   chosenForce=null;chosenConnection=null;
+  }
+  panel.SuspendLayout();
   sync=true;
   angleFields.Clear();
   while(panel.Controls.Count>0)panel.Controls[0].Dispose();
@@ -619,24 +445,24 @@ partial class Desk:Form{
   }else if(b!=null){
    var p=b.P;
    Field("质量 m / kg",0,p.Mass,.01,1000,v=>p.Mass=v);
-   Field("外力 F / N",40,p.Force,-1000,1000,v=>p.Force=v);
-   Field("初速 v₀ / m/s",80,p.V0,-100,100,v=>{p.V0=v;p.V=v;if(b.Air)b.VX=v;});
-   Field("恢复系数 e",120,b.E,0,1,v=>b.E=v);
-   Field("力角 θ / °",160,p.ForceAngle,-180,180,v=>p.ForceAngle=v);
-   var independent=new CheckBox{Text="独立 μ",Checked=b.SurfaceMu.HasValue,AutoSize=true,Location=new Point(0,202)};
+   Field("外力 F / N",34,p.Force,-1000,1000,v=>p.Force=v);
+   Field("初速 v₀ / m/s",68,p.V0,-100,100,v=>{p.V0=v;p.V=v;if(b.Air)b.VX=v;});
+   Field("恢复系数 e",102,b.E,0,1,v=>b.E=v);
+   Field("力角 θ / °",136,p.ForceAngle,-180,180,v=>p.ForceAngle=v);
+   var independent=new CheckBox{Text="独立 μ",Checked=b.SurfaceMu.HasValue,AutoSize=true,Location=new Point(0,172)};
    panel.Controls.Add(independent);
-   Field("",200,b.SurfaceMu??p.Kinetic,0,10,v=>{b.SurfaceMu=v;b.Bind();});
+   Field("",170,b.SurfaceMu??p.Kinetic,0,10,v=>{b.SurfaceMu=v;b.Bind();});
    var coefficient=panel.Controls.OfType<NumericUpDown>().Last();
    coefficient.Enabled=independent.Checked;
    independent.CheckedChanged+=delegate{
-    timer.Stop();
+    PausePhysics();
     b.SurfaceMu=independent.Checked?(double?)coefficient.Value:null;
     b.Bind();coefficient.Enabled=independent.Checked;
     sync=true;coefficient.Value=(decimal)p.Kinetic;sync=false;
     UpdateContactForces();Invalidate();
    };
-   int y=b.Ball?280:240;
-   if(b.Ball)Field("半径 r / m",240,b.Radius/80,.1,.6,v=>{
+   int y=b.Ball?238:204;
+   if(b.Ball)Field("半径 r / m",204,b.Radius/80,.1,.6,v=>{
     b.Radius=v*80;
     foreach(var link in connections.Where(c=>c.Kind==ConnectionKind.Rod)){
      foreach(var end in new[]{link.A,link.B})if(end.Body==b&&!end.Offset.IsEmpty){
@@ -647,37 +473,62 @@ partial class Desk:Form{
     UpdateSpringForces();
    });
    var check=new CheckBox{Text="受力分析",Checked=analysis,AutoSize=true,Location=new Point(0,y)};
-   check.CheckedChanged+=delegate{analysis=check.Checked;Inspect();};
    panel.Controls.Add(check);
-   if(analysis){
-    Field("x 轴角度 / °",y+37,axisAngle,-360,360,v=>axisAngle=v);
-    var axis=new Button{Text="沿坡",Bounds=new Rectangle(146,y-4,78,30),FlatStyle=FlatStyle.Flat};
-    axis.Click+=delegate{axisAngle=b.Air?0:b.R.Angle;Inspect();};
-    panel.Controls.Add(axis);
-   }
+   int basicCount=panel.Controls.Count;
+   Action displayAxis=delegate{
+    panel.SuspendLayout();
+    while(panel.Controls.Count>basicCount)panel.Controls[basicCount].Dispose();
+    if(analysis){
+     Field("x 轴角度 / °",y+32,axisAngle,-360,360,v=>axisAngle=v,true);
+     var angleInput=panel.Controls.OfType<NumericUpDown>().Last();
+     var axis=new Button{Text="沿坡",Bounds=new Rectangle(146,y-4,78,30),FlatStyle=FlatStyle.Flat};
+     axis.Click+=delegate{angleInput.Value=(decimal)(b.Air?0:b.R.Angle);};
+     panel.Controls.Add(axis);
+    }
+    panel.ResumeLayout(false);
+   };
+   check.CheckedChanged+=delegate{
+    analysis=check.Checked;
+    displayAxis();
+    SizeInspector();
+    Invalidate();
+   };
+   displayAxis();
   }else if(r!=null&&r.Wall){
    Field("恢复系数 e",0,r.E,0,1,v=>r.E=v);
   }else if(r!=null){
    Field("μs   静摩擦",0,r.S,0,10,v=>{r.S=v;r.D=Math.Min(v,r.D);UpdateRail();});
    Field("μk   动摩擦",40,r.D,0,10,v=>{r.D=v;r.S=Math.Max(v,r.S);UpdateRail();});
-   Field("坡角 θ / °",80,r.Angle,-90,90,v=>{
+   Field(r.Floor?"地板 θ / °":"坡角 θ / °",80,r.Angle,-90,90,v=>{
+    if(r.Floor)return;
     double t=v*Math.PI/180;float len=r.L;
     MoveJoint(r.B,new PointF(r.A.X+len*(float)Math.Cos(t),r.A.Y-len*(float)Math.Sin(t)));UpdateRail();
    });
+   if(r.Floor)panel.Controls.OfType<NumericUpDown>().Last().Enabled=false;
    Field("恢复系数 e",120,r.E,0,1,v=>r.E=v);
+   if(r.Belt)Field("带速 / m/s",160,r.Speed,-100,100,v=>{r.Speed=v;UpdateRail();});
   }
+  SizeInspector();
+  panel.ResumeLayout(false);
   sync=false;UpdateContactForces();Invalidate();
+ }
+ void SizeInspector(){
+  int bottom=0;
+  foreach(Control control in panel.Controls)bottom=Math.Max(bottom,control.Bottom);
+  panel.Height=bottom;
+  panel.Visible=bottom>0;
  }
  void UpdateRail(){
   sync=true;int i=0;
-  foreach(var n in panel.Controls.OfType<NumericUpDown>())n.Value=(decimal)(i++==0?r.S:i==2?r.D:i==3?Math.Max(-90,Math.Min(90,r.Angle)):r.E);
+  foreach(var n in panel.Controls.OfType<NumericUpDown>())n.Value=(decimal)(i++==0?r.S:i==2?r.D:i==3?Math.Max(-90,Math.Min(90,r.Angle)):i==4?r.E:r.Speed);
   sync=false;foreach(var o in blocks)o.Bind();
  }
  void MoveJoint(PointF from,PointF to){
+  if(rails.Any(a=>a.Floor&&(a.A==from||a.B==from)))to.Y=from.Y;
   foreach(var a in rails.Where(a=>!a.Wall))if((a.A==from&&(Dist(a.B,to)<35||to.X>a.B.X))||(a.B==from&&(Dist(a.A,to)<35||to.X<a.A.X)))return;
   foreach(var a in rails.Where(a=>!a.Wall)){if(a.A==from)a.A=to;else if(a.B==from)a.B=to;}
  }
- double Dist(PointF a,PointF z){return Math.Sqrt(Math.Pow(a.X-z.X,2)+Math.Pow(a.Y-z.Y,2));}
+ static double Dist(PointF a,PointF z){return Math.Sqrt(Math.Pow(a.X-z.X,2)+Math.Pow(a.Y-z.Y,2));}
  float zoom=1,tx,ty;
  bool manualZoom, panning;
  Point panStart;
@@ -714,8 +565,8 @@ partial class Desk:Form{
   return p;
  }
  protected override void OnMouseWheel(MouseEventArgs e){
-  if(analysis&&b!=null&&e.X>ClientSize.Width-265){
-   forceOffset=Math.Max(0,Math.Min(Forces(b).Count-5,forceOffset-Math.Sign(e.Delta)));
+  if(changePanel==null&&analysis&&b!=null&&e.X>ClientSize.Width-265){
+   forceOffset=Math.Max(0,Math.Min(Forces(b).Count+1-VisibleForceRows,forceOffset-Math.Sign(e.Delta)));
    Invalidate();
   }else if(InCanvas(e.Location))ZoomBy(e.Delta>0?1.25f:.8f,e.Location);
   else base.OnMouseWheel(e);
@@ -728,8 +579,14 @@ partial class Desk:Form{
   if(e.Button==MouseButtons.Middle&&InCanvas(e.Location)){
    BeginPan(e.Location);return;
   }
-  if(analysis&&b!=null&&e.X>ClientSize.Width-265&&e.Y>=640){
-   forceIndex=forceOffset+(e.Y-640)/21;
+  if(changePanel==null&&analysis&&b!=null&&e.X>ClientSize.Width-265&&e.Y>=640&&e.Y<640+VisibleForceRows*21){
+   int index=forceOffset+(e.Y-640)/21;
+   var rows=Forces(b);
+   if(index<=rows.Count){
+    forceIndex=index;
+    chosenForce=index==rows.Count?"合力":rows[index].Name;
+    chosenConnection=index==rows.Count?null:rows[index].Source;
+   }
    Invalidate();return;
   }
   if(!InCanvas(e.Location))return;
@@ -742,7 +599,7 @@ partial class Desk:Form{
   if(e.Button==MouseButtons.Left&&mode==0&&handle==null&&hitBlock==null&&hitRail==null&&hitPoint==null&&hitLink==null){
    BeginPan(e.Location);return;
   }
-  timer.Stop();
+  PausePhysics();
   if(e.Button==MouseButtons.Right){Mode(0);return;}
   if(mode==9||handle!=null){
    if(handle!=null)hitBlock=handle;
@@ -758,14 +615,16 @@ partial class Desk:Form{
    selectedLink=null;b=null;r=null;
    Mode(0);Inspect();return;
   }
-  if(mode>=3&&mode!=11){SelectConnectionEnd(down);ResetEnergy();return;}
+  if(mode>=3&&mode!=11&&mode!=12&&mode!=13){SelectConnectionEnd(down);return;}
+  if(mode==1||mode==12||mode==13){drag=1;down=now=Snap(down);return;}
+  if((mode==2||mode==11)&&hitRail!=null&&hitRail.Wall){note.Text="请在平面或空白处放置。";return;}
+  var previousLink=selectedLink;
   selectedPoint=null;
   selectedLink=null;
-  if(mode==1){drag=1;down=Snap(down);return;}
   b=hitBlock;
   r=hitRail;
   if(mode==0&&hitLink!=null&&hitLink.Kind==ConnectionKind.Rod&&hitPoint==null&&
-     (b==null||hitLink==selectedLink&&new[]{hitLink.A,hitLink.B}.Any(v=>Dist(v.Point,down)<10/zoom))){
+     (b==null||hitLink==previousLink&&new[]{hitLink.A,hitLink.B}.Any(v=>Dist(v.Point,down)<10/zoom))){
    selectedLink=hitLink;b=null;r=null;StartRodDrag(hitLink,down);Inspect();return;
   }
   if(mode==0&&b==null){
@@ -780,7 +639,6 @@ partial class Desk:Form{
    }
   }
   if(mode==2||mode==11){
-   if(r!=null&&r.Wall){note.Text="请在平面或空白处放置。";return;}
    double radius=mode==11?16:0;
    if(r!=null)Place(r,Math.Max(0,Math.Min(r.L,r.Along(down))),radius);
    else PlaceAir(down,radius);
@@ -802,7 +660,7 @@ partial class Desk:Form{
   if(drag==0){if(pendingEnd!=null){now=World(e.Location);Invalidate();}return;}
   now=new PointF(Math.Max(CanvasLeft+8,Math.Min(ClientSize.Width-285,e.X)),Math.Max(160,Math.Min(CanvasBottom-23,e.Y)));
   now=World(now);
-  if(drag==1){if(ModifierKeys==Keys.Shift)now.Y=down.Y;now=Snap(now);}
+  if(drag==1){now=Snap(now);if(mode==12||ModifierKeys==Keys.Shift)now.Y=down.Y;}
   if(drag==10)now.X=down.X;
   if(drag==9&&Dist(now,down)>3)DragRod(now);
   if(drag==8)DragForce(now);
@@ -832,10 +690,10 @@ partial class Desk:Form{
    Mode(0);note.Text="外力 θ 相对水平向右或沿坡向右，向上为正。可在右栏精确输入 F 和 θ。";
   }
   if(drag==10&&Dist(now,down)>40){
-   r=new Rail{A=down,B=now,Wall=true};rails.Add(r);b=null;Mode(0);
+   r=new Rail{A=down,B=now,Wall=true};rails.Add(r);selectedLink=null;selectedPoint=null;b=null;Mode(0);
   }
   if(drag==1&&Dist(now,down)>40){
-   r=new Rail{A=down.X<=now.X?down:now,B=down.X<=now.X?now:down};rails.Add(r);b=null;Mode(0);
+   r=new Rail{Floor=mode==12,Belt=mode==13,Speed=mode==13?2:0,A=down.X<=now.X?down:now,B=down.X<=now.X?now:down};rails.Add(r);selectedLink=null;selectedPoint=null;b=null;Mode(0);
   }
   if(drag!=0){
    if((drag>=2&&drag<=7||drag==9)&&Dist(now,down)>3)ClearTrails();
@@ -865,13 +723,17 @@ partial class Desk:Form{
  }
  string N(double x){return x.ToString("0.###");}
  void TextAt(Graphics g,string str,float x,float y,Color color,int size=11){
-  using(var f=new Font("SimSun",size,size>=14?FontStyle.Bold:FontStyle.Regular))
+  Font f;
+  if(!sceneFonts.TryGetValue(size,out f))
+   sceneFonts[size]=f=new Font("SimSun",size,size>=14?FontStyle.Bold:FontStyle.Regular);
   using(var brush=new SolidBrush(color))g.DrawString(str,f,brush,x,y);
  }
+ bool checkingPaints;
+ int paintCount;
  protected override void OnPaint(PaintEventArgs e){
+  if(checkingPaints)paintCount++;
   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
   int w=ClientSize.Width,h=ClientSize.Height,u=w-265;
-  panel.Location=new Point(u+17,192);panel.Height=b!=null&&b.Ball&&analysis?350:b!=null?310:245;note.Location=new Point(25,h-39);
   TextAt(g,"物 理   ·   力 学 实 验 室",22,15,ink,18);
   TextAt(g,"g =",w-151,24,ink);
   g.DrawLine(Pens.Black,24,51,w-22,51);
@@ -881,7 +743,7 @@ partial class Desk:Form{
   TextAt(g,toolNames[mode],CanvasLeft+16,126,ink,14);
   if(pendingChange!=null)TextAt(g,"外力突变倒计时  "+pendingChange.Remaining+" ms",CanvasLeft+125,128,red);
   TextAt(g,timer.Enabled?"● 运动中":"Ⅱ 已暂停",u-116,128,red);
-  TextAt(g,selectedPoint!=null?(selectedPoint.Pulley?"定滑轮":"定点"):selectedLink!=null?selectedLink.Title:b!=null?b.Name+" "+(blocks.IndexOf(b)+1):r!=null?(r.Wall?"墙面 ":"平面 ")+(rails.IndexOf(r)+1):"实验参数",u+15,130,ink,15);
+  TextAt(g,selectedPoint!=null?(selectedPoint.Pulley?"定滑轮":"定点"):selectedLink!=null?selectedLink.Title:b!=null?b.Name+" "+(blocks.IndexOf(b)+1):r!=null?(r.Wall?"墙面 ":r.Floor?"地板 ":r.Belt?"传送带 ":"平面 ")+(rails.IndexOf(r)+1):"实验参数",u+15,130,ink,15);
   TextAt(g,r==null&&b==null&&selectedLink==null&&selectedPoint==null?"点选平面或物块":"修改即生效，编辑时暂停",u+15,162,red);
   if(changePanel!=null){
    TextAt(g,"延时以当前时刻为起点。",u+16,505,ink);
@@ -917,7 +779,8 @@ partial class Desk:Form{
   }else if(r!=null&&r.Wall){
    TextAt(g,"高度  "+N(r.L/80)+" m\n\n拖动墙面可移动支点。\n\n选择定滑轮或轻杆，\n点击墙面即可安装。",u+16,265,ink);
   }else if(r!=null){
-   TextAt(g,"长度   "+N(r.L/80)+" m\n\n正角向右上，负角向右下。\n\n保持 μs ≥ μk，超出时联动。\n\n拖线段可移动整个平面。\n\n拖端点可调整长短和角度。",u+16,363,ink);
+   if(r.Belt)TextAt(g,"带长  "+N(r.L/80)+" m\n\n正值向右，负值向左。\n带速为 0 时停止。\n\n摩擦力由相对滑动决定。",u+16,400,ink);
+   else TextAt(g,"长度   "+N(r.L/80)+" m"+(r.Floor?"\n\n地板始终水平，θ = 0°。\n\n拖端点改变长度，拖中间移动。":"\n\n正角向右上，负角向右下。\n\n保持 μs ≥ μk，超出时联动。\n\n拖线段可移动整个平面。\n\n拖端点可调整长短和角度。"),u+16,363,ink);
   }
   if(showComparison)DrawComparison(g,u);
   else if(energyVisible)DrawEnergy(g,u);
@@ -942,6 +805,25 @@ partial class Desk:Form{
     continue;
    }
    using(var pen=new Pen(col,2))g.DrawLine(pen,a.A,a.B);
+   if(a.Belt){
+    var state=g.Save();
+    g.TranslateTransform(a.A.X,a.A.Y);g.RotateTransform(-(float)a.Angle);
+    float length=a.L;
+    using(var fill=new SolidBrush(Color.FromArgb(48,Color.Teal)))g.FillRectangle(fill,0,1,length,14);
+    using(var edge=new Pen(col,2)){
+     g.DrawLine(edge,0,15,length,15);
+     foreach(float x in new[]{0f,length})g.DrawEllipse(edge,x-7,0,14,14);
+    }
+    float dir=Math.Sign(a.Speed);
+    using(var mark=new Pen(Color.Teal,2))
+     for(float x=10+(float)((a.Phase+28)%28);x<length-10;x+=28){
+      g.DrawLine(mark,x-4*dir,3,x+3*dir,8);
+      g.DrawLine(mark,x+3*dir,8,x-4*dir,13);
+     }
+    TextAt(g,"v = "+N(a.Speed)+" m/s",length/2-48,18,Color.Teal,10);
+    g.Restore(state);
+    continue;
+   }
    for(int i=8;i<a.L;i+=10)g.DrawLine(Pens.DimGray,a.At(i),a.At(i-5,-7));
    var m=a.At(a.L/2,-27);
    var label=g.Save();g.TranslateTransform(m.X,m.Y);g.RotateTransform(-(float)a.Angle);
@@ -1027,11 +909,12 @@ partial class Desk:Form{
   foreach(var a in group){
    a.A=a.A==end?jointPoint:new PointF(a.A.X-end.X+jointPoint.X,a.A.Y-end.Y+jointPoint.Y);
    a.B=a.B==end?jointPoint:new PointF(a.B.X-end.X+jointPoint.X,a.B.Y-end.Y+jointPoint.Y);
+   if(a.Floor)a.A.Y=a.B.Y=a.A==jointPoint||a.B==jointPoint?jointPoint.Y:a.A.Y;
   }
-  selectedPoint=null;selectedLink=null;b=null;r=target;Mode(0);UpdateSpringForces();Inspect();
+  selectedPoint=null;selectedLink=null;b=null;r=target;Mode(0);UpdateSpringForces();ResetEnergy();Inspect();
  }
  void SelectConnectionEnd(PointF point){
-  var body=blocks.LastOrDefault(o=>Dist(o.Center,point)<(o.Ball?o.Radius+5:26)/zoom);
+  var body=blocks.LastOrDefault(o=>Dist(o.Center,point)<Math.Max(o.Ball?o.Radius+5:26,10/zoom));
   var node=points.LastOrDefault(q=>Dist(q.Point,point)<(q.Pulley?20:12)/zoom);
   if(mode!=5&&node!=null&&node.Pulley){
    if(mode!=4||pendingEnd==null||pendingEnd.Body==null){
@@ -1051,7 +934,7 @@ partial class Desk:Form{
   }
   var link=new Connection{A=pendingEnd,B=end,Wheel=pendingWheel,Kind=(ConnectionKind)(mode-3)};
   link.Length=Math.Max(.05,link.Distance);
-  connections.Add(link);selectedPoint=null;selectedLink=link;b=null;r=null;
+  connections.Add(link);ResetEnergy();selectedPoint=null;selectedLink=link;b=null;r=null;
   Mode(0);UpdateSpringForces();Inspect();
  }
  double LinkDistance(Connection link,PointF p){
@@ -1111,6 +994,7 @@ partial class Desk:Form{
   if(link.Wheel==null&&link!=selectedLink)TextAt(g,link.Title,(a.X+z.X)/2+8,(a.Y+z.Y)/2-22,color,10);
  } class ForceVector{
   public string Name;
+  public Connection Source;
   public Color Color;
   public double X,Y;
   public ForceVector(string name,Color color,double x,double y){Name=name;Color=color;X=x;Y=y;}
@@ -1131,23 +1015,34 @@ partial class Desk:Form{
    var end=link.A.Body==o?link.A:link.B.Body==o?link.B:null;
    if(end==null)continue;
    double fx,fy;link.ForceAt(end,out fx,out fy);
-   forces.Add(new ForceVector(link.Title,Color.RoyalBlue,fx,fy));
+   forces.Add(new ForceVector(link.Title,Color.RoyalBlue,fx,fy){Source=link});
   }
   return forces;
  }
+ int VisibleForceRows {get{return Math.Max(1,Math.Min(6,(ClientSize.Height-694)/21));}}
  void DrawAnalysis(Graphics g,int u){
   var forces=Forces(b);
   double t=axisAngle*Math.PI/180,cos=Math.Cos(t),sin=Math.Sin(t);
-  var center=new PointF(u+130,550);
+  var center=new PointF(u+130,555);
   var sum=new ForceVector("合力",ink,forces.Sum(f=>f.X),forces.Sum(f=>f.Y));
-  double scale=56/Math.Max(.001,forces.Max(f=>Math.Sqrt(f.X*f.X+f.Y*f.Y)));
+  if(chosenForce!=null){
+   int index=chosenForce=="合力"?forces.Count:forces.FindIndex(f=>chosenConnection!=null?f.Source==chosenConnection:f.Name==chosenForce);
+   if(index<0){chosenForce=null;chosenConnection=null;index=0;}
+   if(index!=forceIndex){
+    forceIndex=index;
+    forceOffset=Math.Max(index-VisibleForceRows+1,Math.Min(forceOffset,index));
+   }
+  }
+  double maxForce=forces.Max(f=>Math.Sqrt(f.X*f.X+f.Y*f.Y));
+  if(forceIndex==forces.Count)maxForce=Math.Max(maxForce,Math.Sqrt(sum.X*sum.X+sum.Y*sum.Y));
+  double scale=48/Math.Max(.001,maxForce);
   using(var pen=new Pen(Color.Gray,1)){
    pen.DashStyle=DashStyle.Dash;
-   g.DrawLine(pen,center.X-60*(float)cos,center.Y+60*(float)sin,center.X+60*(float)cos,center.Y-60*(float)sin);
-   g.DrawLine(pen,center.X-60*(float)sin,center.Y-60*(float)cos,center.X+60*(float)sin,center.Y+60*(float)cos);
+   g.DrawLine(pen,center.X-52*(float)cos,center.Y+52*(float)sin,center.X+52*(float)cos,center.Y-52*(float)sin);
+   g.DrawLine(pen,center.X-52*(float)sin,center.Y-52*(float)cos,center.X+52*(float)sin,center.Y+52*(float)cos);
   }
-  TextAt(g,"x",center.X+62*(float)cos,center.Y-62*(float)sin-7,ink,10);
-  TextAt(g,"y",center.X-62*(float)sin,center.Y-62*(float)cos-7,ink,10);
+  TextAt(g,"x",center.X+54*(float)cos,center.Y-54*(float)sin-7,ink,10);
+  TextAt(g,"y",center.X-54*(float)sin,center.Y-54*(float)cos-7,ink,10);
   foreach(var f in forces)ForceArrow(g,center,f.X,f.Y,scale,f.Color,"");
   var rows=forces.Concat(new[]{sum}).ToList();
   if(forceIndex>=rows.Count)forceIndex=0;
@@ -1157,14 +1052,14 @@ partial class Desk:Form{
   var corner=new PointF(center.X+(float)(fx*cos*scale),center.Y-(float)(fx*sin*scale));
   ForceArrow(g,center,fx*cos,-fx*sin,scale,Color.Teal,"");
   ForceArrow(g,corner,-fy*sin,-fy*cos,scale,Color.DarkOrange,"");
-  TextAt(g,rows.Count>6?"滚轮翻页":"点选分解",u+15,503,red,10);
+  TextAt(g,rows.Count>VisibleForceRows?"滚轮翻页":"点选分解",u+8,496,red,10);
   TextAt(g,"分量 / N",u+13,618,ink,10);
   TextAt(g,"Fx",u+89,618,Color.Teal,10);
   TextAt(g,"Fy",u+169,618,Color.DarkOrange,10);
   int row=0;
-  forceOffset=Math.Max(0,Math.Min(forceOffset,rows.Count-6));
+  forceOffset=Math.Max(0,Math.Min(forceOffset,rows.Count-VisibleForceRows));
   foreach(var f in rows.Skip(forceOffset)){
-   if(row>=6)break;
+   if(row>=VisibleForceRows)break;
    int yy=640+row++*21;
    if(row-1+forceOffset==forceIndex)g.FillRectangle(Brushes.Wheat,u+8,yy-1,240,21);
    TextAt(g,f.Name,u+13,yy,f.Color,10);
@@ -1197,8 +1092,9 @@ partial class Desk:Form{
  void ForceArrow(Graphics g,PointF c,double x,double y,double scale,Color color,string name){
   if(Math.Abs(x)+Math.Abs(y)<1e-8)return;
   var end=new PointF((float)(c.X+x*scale),(float)(c.Y+y*scale));
+  using(var cap=new AdjustableArrowCap(4,5))
   using(var pen=new Pen(color,2)){
-   pen.CustomEndCap=new AdjustableArrowCap(4,5);
+   pen.CustomEndCap=cap;
    g.DrawLine(pen,c,end);
   }
   if(name.Length>0){
@@ -1290,7 +1186,7 @@ partial class Desk:Form{
   PlaceAir(new PointF(320,300));var left=b;
   PlaceAir(new PointF(480,300));var right=b;
   var pair=new Connection{A=new LinkEnd{Body=left},B=new LinkEnd{Body=right},Kind=ConnectionKind.Spring,Length=1,K=20};
-  connections.Add(pair);Tick(100);
+  connections.Add(pair);CompareWorker(100);
   if(left.VX<=0||right.VX>=0||Math.Abs(left.VX+right.VX)>.0001)throw new Exception("Two body spring");
   selectedLink=pair;b=null;r=null;Inspect();Refresh();
   using(var img=new Bitmap(Width,Height)){DrawToBitmap(img,new Rectangle(0,0,Width,Height));img.Save("connections.png");}
@@ -1303,7 +1199,7 @@ partial class Desk:Form{
   Mode(7);OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,380,220,0));
   Mode(4);SelectConnectionEnd(left.Center);SelectConnectionEnd(points[0].Point);SelectConnectionEnd(right.Center);
   var pulley=selectedLink;
-  Tick(100);
+  CompareWorker(100);
   if(pulley.Wheel==null||left.VY>=0||right.VY<=0||Math.Abs(pulley.Distance-pulley.Length)>.001)throw new Exception("Pulley");
   if(Math.Abs(pulley.Load-13.07)>.5)throw new Exception("Pulley tension "+pulley.Load);
   blocks.Clear();connections.Clear();points.Clear();selectedLink=null;
@@ -1382,6 +1278,7 @@ partial class Desk:Form{
   if(Math.Abs(abRight.P.Contact-expected-2.94)>1e-7)throw new Exception("AB contact");
   ResetScene();abLeft.P.ForceAngle=-37;Tick(100);
   if(abLeft.P.V!=0||abRight.P.V!=0)throw new Exception("AB static");
+  CheckAnalysis();
   CheckRods();
   CheckBalls();
   CheckEnergy();
@@ -1401,7 +1298,62 @@ partial class Desk:Form{
   if(b.Trail.Count!=5||b.P.V>=0||b.Trail[4].X>=b.Trail[3].X)throw new Exception("Trail timing");
   ResetScene();
   if(b.Trail.Count!=0||b.P.Force!=0||b.P.T!=0)throw new Exception("Reset after force change");
+  CheckScheduler();
+  CheckExtras();
   Console.WriteLine("Physics, pulley, joint, analysis, angle, toolbar, zoom, pan, force drag, spring, trails, rods and balls OK");
+ }
+ void CheckAnalysis(){
+  rails.Clear();blocks.Clear();connections.Clear();points.Clear();
+  selectedPoint=null;selectedLink=null;
+  var floor=new Rail{A=new PointF(200,400),B=new PointF(850,400),S=0,D=0};
+  rails.Add(floor);
+  Place(floor,225);var left=b;
+  Place(floor,265);
+  b=left;b.P.Force=5;b.P.ForceAngle=37;
+  b.SurfaceMu=.1;blocks[1].SurfaceMu=.3;
+  foreach(var body in blocks)body.Bind();
+  analysis=false;Inspect();
+  panel.Controls.OfType<CheckBox>().Last().Checked=true;
+  if(!analysis||panel.Bottom>496)throw new Exception("Analysis controls");
+  Refresh();
+  forceIndex=3;
+  checkingPaints=true;paintCount=0;
+  var watch=System.Diagnostics.Stopwatch.StartNew();
+  for(int frame=0;frame<80;frame++){Tick(16);Update();}
+  watch.Stop();checkingPaints=false;
+  Console.WriteLine("80 frames: "+watch.ElapsedMilliseconds+" ms, paints: "+paintCount);
+  if(paintCount<80||paintCount>160)throw new Exception("Repeated parent paints");
+  SetEnergyVisible(true);
+  Tick(50);
+  int count=readings.Count;
+  var field=panel.Controls.OfType<NumericUpDown>().Last();
+  field.Value=30;
+  if(axisAngle!=30||count<2||readings.Count!=count)throw new Exception("Axis cleared history");
+  OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,ClientSize.Width-120,708,0));
+  Simulation.Launch(b);Refresh();
+  if(chosenForce!="外力"||forceIndex!=1)throw new Exception("Force selection after launch");
+  SetEnergyVisible(false);
+  blocks.Clear();rails.Clear();
+  PlaceAir(new PointF(390,410),16);Inspect();Refresh();
+  if(panel.Bottom>496)throw new Exception("Ball analysis overlap");
+  using(var image=new Bitmap(Width,Height)){
+   DrawToBitmap(image,new Rectangle(0,0,Width,Height));image.Save("ball-analysis.png");
+  }
+  var toggle=panel.Controls.OfType<CheckBox>().Last();
+  int controls=panel.Controls.Count;
+  for(int i=0;i<20;i++){
+   toggle.Checked=false;
+   toggle.Checked=true;
+   if(panel.Controls.Count!=controls||toggle.IsDisposed)throw new Exception("Analysis toggle leaked controls");
+  }
+  var originalSize=Size;
+  Size=MinimumSize;
+  Refresh();
+  if(panel.Right>ClientSize.Width||panel.Bottom>496||640+21*VisibleForceRows>ClientSize.Height-54)
+   throw new Exception("Compact analysis layout");
+  Size=originalSize;
+  toggle.Checked=false;
+  axisAngle=0;
  }
  void CheckBalls(){
   blocks.Clear();rails.Clear();connections.Clear();points.Clear();
@@ -1439,7 +1391,7 @@ partial class Desk:Form{
   if(connections.Count!=2||connections.Any(c=>!c.A.Offset.IsEmpty||!c.B.Offset.IsEmpty))
    throw new Exception("Double pendulum");
   trailView.Checked=true;
-  Tick(600);
+  CompareWorker(600);
   if(connections.Any(c=>Math.Abs(c.Distance-c.Length)>.002)||first.VX>=0)
    throw new Exception("Double pendulum motion");
   using(var img=new Bitmap(Width,Height)){
