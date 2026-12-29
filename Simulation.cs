@@ -95,16 +95,41 @@ partial class Desk {
    if(!Sleeping(i))allResting=false;
   }
  }
+ // Bound the coupled stiffness and damping using mass-normalized row sums.
+ // A moving second endpoint contributes an off-diagonal term as well.
+ struct LoadBound {public double K,C;}
+ readonly Dictionary<Block,LoadBound> bounds=new Dictionary<Block,LoadBound>();
+ void Accumulate(LinkEnd end,LinkEnd other,Connection link){
+  if(end.Body==null)return;
+  LoadBound load;
+  bounds.TryGetValue(end.Body,out load);
+  double factor=(other.Body==null?1:2)/end.Body.P.Mass;
+  load.K+=factor*link.K;
+  load.C+=factor*link.Damping;
+  bounds[end.Body]=load;
+ }
+ int SpringSteps(){
+  bounds.Clear();
+  foreach(var link in connections)if(link.Kind==ConnectionKind.Spring){
+   Accumulate(link.A,link.B,link);
+   Accumulate(link.B,link.A,link);
+  }
+  double steps=1;
+  foreach(var load in bounds.Values)
+   steps=Math.Max(steps,.001*Math.Max(Math.Sqrt(load.K)/.10,load.C/.8));
+  if(!(steps<=2048))throw new ArithmeticException("弹簧负载过高，请减小阻尼或增大质量。");
+  return (int)Math.Ceiling(steps);
+ }
+ static void Validate(Block o){
+  var c=o.Center;
+  if(!(Math.Abs(c.X)<1e8 && Math.Abs(c.Y)<1e8 &&
+    (o.Air?Math.Abs(o.VX)<1e8&&Math.Abs(o.VY)<1e8:Math.Abs(o.P.V)<1e8)))
+   throw new ArithmeticException("超出模拟数值范围，已保留上一帧。请检查质量、阻尼和外力。");
+ }
  public volatile bool Cancelled;
  public void Advance(int n){
   if(restMs==null)PrepareSleep();
-  int subdivisions=1;
-  foreach(var link in connections)if(link.Kind==ConnectionKind.Spring){
-   double inverseMass=(link.A.Body==null?0:1/link.A.Body.P.Mass)+(link.B.Body==null?0:1/link.B.Body.P.Mass);
-   double frequency=Math.Sqrt(link.K*inverseMass);
-   double dampingRate=link.Damping*inverseMass;
-   subdivisions=Math.Max(subdivisions,(int)Math.Ceiling(.001*Math.Max(frequency/.15,dampingRate/.25)));
-  }
+  int subdivisions=SpringSteps();
   bool constrained=connections.Any(c=>c.Kind!=ConnectionKind.Spring);
   double dt=.001/subdivisions;
   if(trails)foreach(var o in blocks)if(o.Trail.Count==0){o.Trail.Add(o.Center);o.TrailRevision++;}
@@ -132,7 +157,12 @@ partial class Desk {
      if(o.Air){Fly(o,dt);continue;}
      double oldX=p.X;
      PointF oldCenter=o.Center;
+     double initialV=p.V;
      p.Step(dt);
+     // Use end velocity for sliding spring motion to suppress artificial energy gain.
+     if(bounds.ContainsKey(o)&&p.V!=p.SurfaceSpeed&&
+        (initialV-p.SurfaceSpeed)*(p.V-p.SurfaceSpeed)>=0)
+      p.X=oldX+p.V*dt;
      if(ResolveTrackCollision(o,oldX,oldCenter))continue;
      if(o.Pos>=0&&o.Pos<=o.R.L)continue;
      bool end=o.Pos>o.R.L;
@@ -151,6 +181,7 @@ partial class Desk {
     }
     ResolveBlockCollisions();
     if(constrained)for(int pass=0;pass<8;pass++)foreach(var link in connections)link.Solve(dt);
+    foreach(var body in blocks)Validate(body);
     if((i+1)%subdivisions==0)RecordRest();
    }
    if((i+1)%subdivisions==0)SampleEnergy();
@@ -242,7 +273,8 @@ partial class Desk {
  void Fly(Block o,double dt){
   var p=o.P;var old=o.Flight;
   double ax=(p.TangentialForce+o.LinkX)/p.Mass,ay=p.G+(o.LinkY-p.OutwardForce)/p.Mass;
-  var target=new PointF((float)(old.X+80*(o.VX*dt+.5*ax*dt*dt)),(float)(old.Y+80*(o.VY*dt+.5*ay*dt*dt)));
+  double weight=bounds.ContainsKey(o)?1:.5;
+  var target=new PointF((float)(old.X+80*(o.VX*dt+weight*ax*dt*dt)),(float)(old.Y+80*(o.VY*dt+weight*ay*dt*dt)));
   o.VX+=ax*dt;o.VY+=ay*dt;p.T+=dt;
   Rail hit=null;double earliest=2,normalX=0,normalY=0;
   foreach(var a in rails){

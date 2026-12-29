@@ -8,15 +8,19 @@ using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-[assembly:System.Reflection.AssemblyVersion("0.3.1.0")]
+[assembly:System.Reflection.AssemblyVersion("0.3.2.0")]
 
 partial class Desk {
  const string Repo="buffmort/mechanics-lab";
+ const string Mirror="aazazelaaaa/mechanics-laboratory";
  const string Package="MechanicsLab-Windows.zip";
  static readonly Version LocalVersion=new Version(Application.ProductVersion);
  bool checking,installed;
  public class ReleaseInfo {
   public string tag_name {get;set;}
+  public string body {get;set;}
+  public bool prerelease {get;set;}
+  public bool draft {get;set;}
   public Asset[] assets {get;set;}
  }
  public class Asset {
@@ -39,7 +43,13 @@ partial class Desk {
    return output.ToArray();
   }
  }
- static ReleaseInfo Latest(){
+ static ReleaseInfo Latest(bool gitee=false){
+  if(gitee){
+   var json=Fetch("https://gitee.com/api/v5/repos/"+Mirror+"/releases",2000000);
+   var list=new JavaScriptSerializer().Deserialize<ReleaseInfo[]>(System.Text.Encoding.UTF8.GetString(json));
+   return list.Where(x=>!x.draft&&!x.prerelease&&ValidTag(x.tag_name))
+    .OrderByDescending(x=>ParseTag(x.tag_name)).FirstOrDefault();
+  }
   var data=Fetch("https://api.github.com/repos/"+Repo+"/releases/latest",2000000);
   return new JavaScriptSerializer().Deserialize<ReleaseInfo>(System.Text.Encoding.UTF8.GetString(data));
  }
@@ -69,32 +79,70 @@ partial class Desk {
   if(!Version.TryParse(tag.TrimStart('v'),out v)||v.Build<0)throw new InvalidDataException("版本号格式错误");
   return new Version(v.Major,v.Minor,v.Build,Math.Max(0,v.Revision));
  }
+ static bool ValidTag(string tag){
+  Version v;
+  return !string.IsNullOrEmpty(tag)&&Version.TryParse(tag.TrimStart('v'),out v)&&v.Build>=0;
+ }
+ static string Checksum(ReleaseInfo release,bool gitee){
+  var asset=(release.assets??new Asset[0]).FirstOrDefault(a=>a.name==Package);
+  if(asset!=null&&!string.IsNullOrEmpty(asset.digest))return asset.digest.ToLowerInvariant();
+  if(gitee){
+   var match=System.Text.RegularExpressions.Regex.Match(release.body??"",
+    @"(?im)^\s*SHA-?256\s*[:：]\s*([a-f0-9]{64})\s*$");
+   if(match.Success)return "sha256:"+match.Groups[1].Value.ToLowerInvariant();
+  }
+  throw new InvalidDataException("发行版缺少更新包校验值，已取消安装。");
+ }
+ Form SourceDialog(string status){
+  var dialog=new Form{Text="力学实验室 · 软件更新",ClientSize=new Size(428,166),
+   FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,
+   ShowInTaskbar=false,MaximizeBox=false,MinimizeBox=false,Font=Font,BackColor=paper,ForeColor=ink};
+  dialog.Controls.Add(new Label{Text="请选择更新来源",Bounds=new Rectangle(20,16,220,28)});
+  dialog.Controls.Add(new Label{Text="当前 v"+LocalVersion.ToString(3),Bounds=new Rectangle(280,16,130,28),TextAlign=ContentAlignment.TopRight});
+  dialog.Controls.Add(new Label{Text=status,Bounds=new Rectangle(20,50,390,50)});
+  var labels=new[]{"Gitee 更新","GitHub 更新","暂不更新"};
+  for(int i=0;i<3;i++){
+   var button=new Button{Text=labels[i],FlatStyle=FlatStyle.Flat,Bounds=new Rectangle(20+i*133,108,120,38),
+    DialogResult=new[]{DialogResult.Yes,DialogResult.No,DialogResult.Cancel}[i]};
+   dialog.Controls.Add(button);
+   if(i==2)dialog.CancelButton=button;
+  }
+  return dialog;
+ }
  async void CheckUpdate(bool manual){
   if(checking||installed){
    if(manual)MessageBox.Show(this,installed?"更新已安装，重新打开程序即可生效。":"正在检查或下载更新。");
    return;
   }
   checking=true;
-  bool downloading=false;
+  string status="选择后才会联网检查，安装前会再次询问。";
   try{
-   var release=await Task.Run(()=>Latest());
-   if(IsDisposed||Disposing)return;
-   var version=ParseTag(release.tag_name);
-   if(version<=LocalVersion){
-    if(manual)MessageBox.Show(this,"当前版本 v"+LocalVersion.ToString(3)+"，暂无更新。");
-    return;
+   while(!IsDisposed&&!Disposing){
+    DialogResult choice;
+    using(var dialog=SourceDialog(status))choice=dialog.ShowDialog(this);
+    if(choice!=DialogResult.Yes&&choice!=DialogResult.No)return;
+    bool gitee=choice==DialogResult.Yes;
+    string source=gitee?"Gitee":"GitHub";
+    try{
+     var release=await Task.Run(()=>Latest(gitee));
+     if(IsDisposed||Disposing)return;
+     if(release==null){status=source+" 暂无正式发行版，请选择其他来源。";continue;}
+     var version=ParseTag(release.tag_name);
+     if(version<=LocalVersion){
+      MessageBox.Show(this,source+" 最新版为 "+release.tag_name+"，无需更新。");return;
+     }
+     var digest=Checksum(release,gitee);
+     if(MessageBox.Show(this,"从 "+source+" 下载并安装 "+release.tag_name+" 吗？下次启动生效。","力学实验室更新",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+     string url=(gitee?"https://gitee.com/"+Mirror:"https://github.com/"+Repo)
+      +"/releases/download/"+Uri.EscapeDataString(release.tag_name)+"/"+Package;
+     var bytes=await Task.Run(()=>Fetch(url,50000000));
+     if(IsDisposed||Disposing)return;
+     Install(bytes,digest,Application.ExecutablePath,version);
+     installed=true;
+     MessageBox.Show(this,"更新已安装，下次启动生效。旧版已备份到程序目录。");
+     return;
+    }catch(Exception ex){status=source+" 更新未完成。"+ex.Message;}
    }
-   var asset=release.assets.Single(a=>a.name==Package);
-   if(MessageBox.Show(this,"发现 "+release.tag_name+"，现在下载并安装吗？下次启动生效。","力学实验室更新",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
-   downloading=true;
-   var url="https://github.com/"+Repo+"/releases/download/"+Uri.EscapeDataString(release.tag_name)+"/"+Package;
-   var bytes=await Task.Run(()=>Fetch(url,50000000));
-   if(IsDisposed||Disposing)return;
-   Install(bytes,asset.digest,Application.ExecutablePath,version);
-   installed=true;
-   MessageBox.Show(this,"更新已安装，下次启动生效。旧版已备份到程序目录。");
-  }catch(Exception ex){
-   if(!IsDisposed&&(manual||downloading))MessageBox.Show(this,"更新未完成，请稍后重试。\n"+ex.Message);
   }finally{checking=false;}
  }
  void CheckExtras(){
@@ -143,7 +191,12 @@ partial class Desk {
   if(File.ReadAllText(backup)!="old"||Digest(File.ReadAllBytes(target))!=Digest(File.ReadAllBytes("力学实验室.exe")))throw new Exception("Update");
   File.Delete(target);File.Delete(backup);
   Console.WriteLine("Floor and local update OK");
+  using(var dialog=SourceDialog("请选择来源")){
+   if(dialog.Controls.OfType<Button>().Count()!=3||dialog.CancelButton==null)throw new Exception("Source selector");
+  }
+  if(Checksum(new ReleaseInfo{body="SHA256: "+Digest(data).Substring(7)},true)!=Digest(data))throw new Exception("Mirror digest");
   if(Environment.GetEnvironmentVariable("LAB_CHECK_RELEASE")=="1"){
+   var mirror=Latest(true);Console.WriteLine("Gitee "+(mirror==null?"empty":mirror.tag_name));
    var release=Latest();
    Console.WriteLine(release.tag_name+" "+release.assets.Single(a=>a.name==Package).name);
   }

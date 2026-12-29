@@ -189,7 +189,7 @@ partial class Desk:Form{
   var run=Btn("开始",24,80,delegate{showComparison=false;Mode(0);elapsed.Restart();timer.Start();});
   run.BackColor=ink;run.ForeColor=paper;
   Btn("暂停",112,76,delegate{PausePhysics();Invalidate();});
-  Btn("+ 1 ms",196,84,delegate{PausePhysics();Tick(1);});
+  Btn("+ 1 ms",196,84,delegate{PausePhysics();SingleStep();});
   Btn("复位",288,76,ResetScene);
   Btn("实验 / 曲线",382,116,delegate{PausePhysics();new Lab().Show();});
   panel.BackColor=paper;panel.Location=new Point(ClientSize.Width-248,192);panel.Width=238;panel.Anchor=AnchorStyles.Top|AnchorStyles.Right;Controls.Add(panel);
@@ -270,7 +270,7 @@ partial class Desk:Form{
    note.Text="从物块或小球拖出外力箭头，越长力越大。点击可输入 F 和 θ，F = 0 撤力。";
    Invalidate();return;
   }
-  note.Text=new[]{"点平面改 μ、θ，拖端点调坡度。点物块改质量和外力，拖动物块设置起点。","按住拖出平面，靠近端点自动连接。按住 Shift 画水平线。","点击平面放置滑块，点击空白处放置自由落体物块。","弹簧：点击第一个端点，再点击物块或空白固定点。","细绳：点击两个端点，只在绳拉直时传递拉力。","轻杆：点两个端点。物块中心或表面、墙、滑轮和空白处均可连接。","点击画布放置定点。","点击墙面或空白处安装滑轮。轻杆接轮心形成拉杆，细绳可绕轮。","依次点击两段平面的相对端点。","","上下拖动绘制竖直墙面。可在墙上安装滑轮或连接轻杆。"}[i];Invalidate();
+  note.Text=new[]{"点平面改 μ、θ，拖端点调坡度。点物块改质量和外力，拖动物块设置起点。","按住拖出平面，靠近端点自动连接。按住 Shift 画水平线。","点击平面放置滑块，点击空白处放置自由落体物块。","弹簧：点墙和物块，自动水平连接，初始弹力为零。按住 Shift 点墙可自选固定点。","细绳：点击两个端点，只在绳拉直时传递拉力。","轻杆：点两个端点。物块中心或表面、墙、滑轮和空白处均可连接。","点击画布放置定点。","点击墙面或空白处安装滑轮。轻杆接轮心形成拉杆，细绳可绕轮。","依次点击两段平面的相对端点。","","上下拖动绘制竖直墙面。可在墙上安装滑轮或连接轻杆。"}[i];Invalidate();
  }
  void Place(Rail a,double x,double radius=0){
   r=a;b=new Block{Start=a,Radius=radius};
@@ -321,6 +321,13 @@ partial class Desk:Form{
    }
   }
   return n;
+ }
+ void SingleStep(){
+  var world=Simulation.Fork(this);
+  int steps=LimitSteps(1);
+  try{world.Advance(steps);}
+  catch(ArithmeticException ex){note.Text=ex.Message;return;}
+  FinishFrame(world,steps);
  }
  void Tick(int n){
   n=LimitSteps(n);
@@ -923,11 +930,26 @@ partial class Desk:Form{
    pendingWheel=node;note.Text="再点击另一侧物块，完成绕绳。";Invalidate();return;
   }
   var end=mode==5?RodEnd(point):node??new LinkEnd{Body=body,Anchor=body==null?Snap(point):point};
+  if(mode==3&&node==null&&body==null&&(ModifierKeys&Keys.Shift)==0){
+   var wall=rails.LastOrDefault(a=>a.Wall&&SegmentDistance(a.A,a.B,point)<=12/zoom);
+   if(wall!=null)end.Mount(point,wall);
+  }
   if(pendingWheel!=null&&end.Body==null){note.Text="请点选另一侧物块。";return;}
   if(pendingEnd==null){
    pendingEnd=end;now=end.Point;
-   note.Text="已选第一个端点，请点击另一个物块或固定点。右键取消。";
+   note.Text=mode==3&&end.Support!=null?"点击物块，弹簧将水平接到墙上。右键取消。":"已选第一个端点，请点击另一个物块或固定点。右键取消。";
    Invalidate();return;
+  }
+  var mount=mode==3?(pendingEnd.Support!=null?pendingEnd:end.Support!=null?end:null):null;
+  if(mount!=null){
+   var moving=mount==end?pendingEnd.Body:end.Body;
+   if(moving==null){note.Text="请点击一个物块或小球。";return;}
+   var wall=mount.Support;
+   var center=moving.Center;
+   if(center.Y<Math.Min(wall.A.Y,wall.B.Y)||center.Y>Math.Max(wall.A.Y,wall.B.Y)){
+    note.Text="墙面未覆盖物块中心高度。请右键取消，调整墙的位置或高度。";return;
+   }
+   mount.Mount(new PointF(wall.A.X,center.Y),wall);
   }
   if((mode!=5&&pendingEnd.Body==null&&end.Body==null)||(end.Body!=null&&pendingEnd.Body==end.Body)||Dist(pendingEnd.Point,end.Point)<4){
    note.Text="请重新选择另一端，两个端点须不同。弹簧和细绳至少连接一个物块。";Invalidate();return;
@@ -936,6 +958,7 @@ partial class Desk:Form{
   link.Length=Math.Max(.05,link.Distance);
   connections.Add(link);ResetEnergy();selectedPoint=null;selectedLink=link;b=null;r=null;
   Mode(0);UpdateSpringForces();Inspect();
+  if(mount!=null)note.Text="弹簧已垂直墙面安装，当前长度为原长，初始弹力 0 N。";
  }
  double LinkDistance(Connection link,PointF p){
   PointF a=link.A.Point,z=link.B.Point;
@@ -1300,6 +1323,23 @@ partial class Desk:Form{
   if(b.Trail.Count!=0||b.P.Force!=0||b.P.T!=0)throw new Exception("Reset after force change");
   CheckScheduler();
   CheckExtras();
+  blocks.Clear();rails.Clear();connections.Clear();points.Clear();selectedLink=null;
+  var springWall=new Rail{Wall=true,A=new PointF(280,520),B=new PointF(280,210)};
+  rails.Add(springWall);
+  PlaceAir(new PointF(520,365));
+  var box=b;
+  foreach(bool wallFirst in new[]{true,false}){
+   Mode(3);
+   var wallClick=new PointF(283,240);
+   SelectConnectionEnd(wallFirst?wallClick:box.Center);
+   SelectConnectionEnd(wallFirst?box.Center:wallClick);
+   var mounted=connections.Single();
+   if(mounted.Load!=0||AngleOf(mounted,wallFirst?mounted.B:mounted.A)!=90)
+    throw new Exception("Wall spring alignment");
+   connections.Clear();selectedLink=null;
+  }
+  Console.WriteLine("Horizontal zero-load spring OK");
+  CheckSpringImpact();
   Console.WriteLine("Physics, pulley, joint, analysis, angle, toolbar, zoom, pan, force drag, spring, trails, rods and balls OK");
  }
  void CheckAnalysis(){
@@ -1354,6 +1394,44 @@ partial class Desk:Form{
   Size=originalSize;
   toggle.Checked=false;
   axisAngle=0;
+ }
+ void CheckSpringImpact(){
+  blocks.Clear();rails.Clear();connections.Clear();points.Clear();
+  trailView.Checked=false;SetEnergyVisible(false);
+  PlaceAir(new PointF(300,360),10);
+  var striker=b;striker.P.Force=1000;striker.P.G=0;
+  PlaceAir(new PointF(340,360),10);
+  var hub=b;hub.P.Mass=.01;hub.P.G=0;
+  for(int i=0;i<16;i++){
+   PlaceAir(new PointF(380+25*i,360),10);
+   b.P.G=0;
+   var spring=new Connection{Kind=ConnectionKind.Spring,A=new LinkEnd{Body=hub},B=new LinkEnd{Body=b},K=1000,Damping=100};
+   spring.Length=spring.Distance;
+   connections.Add(spring);
+  }
+  var sim=Live();
+  sim.Advance(26);
+  Console.WriteLine("1000 N impact: hub vx="+hub.VX);
+  if(!(Math.Abs(hub.VX)<1000)||hub.VX==0)throw new Exception("Spring impact diverged");
+  sim.Advance(24);
+  foreach(var o in blocks)o.Reset();
+  foreach(var link in connections)link.Damping=0;
+  var workerCopy=Simulation.Fork(this);
+  workerCopy.Advance(500);
+  workerCopy.Publish(this);
+  striker.P.Force=0;
+  double energy=MeasureEnergy(0).Total;
+  workerCopy=Simulation.Fork(this);
+  workerCopy.Advance(2000);
+  workerCopy.Publish(this);
+  double later=MeasureEnergy(0).Total;
+  Console.WriteLine("Undamped after release: "+energy+" -> "+later+" J");
+  if(!(later<=energy*1.15))throw new Exception("Spring energy runaway");
+  var before=striker.Center;
+  striker.VX=double.NaN;
+  SingleStep();
+  if(striker.Center!=before)throw new Exception("Invalid frame published");
+  striker.Reset();
  }
  void CheckBalls(){
   blocks.Clear();rails.Clear();connections.Clear();points.Clear();
