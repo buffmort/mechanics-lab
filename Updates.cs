@@ -8,7 +8,7 @@ using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-[assembly:System.Reflection.AssemblyVersion("0.3.2.0")]
+[assembly:System.Reflection.AssemblyVersion("0.3.3.0")]
 
 partial class Desk {
  const string Repo="buffmort/mechanics-lab";
@@ -59,7 +59,7 @@ partial class Desk {
  static void Install(byte[] data,string digest,string target,Version expected){
   if(Digest(data)!=digest)throw new InvalidDataException("更新包校验失败");
   string stage=target+"."+Guid.NewGuid().ToString("N")+".tmp";
-  string backup=target+"."+Guid.NewGuid().ToString("N")+".bak";
+  string backup=target+".previous.bak";
   try{
    using(var zip=new ZipArchive(new MemoryStream(data),ZipArchiveMode.Read)){
     var entry=zip.Entries.Single(e=>e.FullName=="力学实验室.exe");
@@ -69,6 +69,7 @@ partial class Desk {
    }
    var info=System.Reflection.AssemblyName.GetAssemblyName(stage);
    if(info.Name!="力学实验室"||info.Version!=expected)throw new InvalidDataException("程序版本与发布标签不一致");
+   if(File.Exists(backup))File.Delete(backup);
    File.Move(target,backup);
    try{File.Move(stage,target);}
    catch{File.Move(backup,target);throw;}
@@ -109,22 +110,46 @@ partial class Desk {
   }
   return dialog;
  }
+ static ReleaseInfo Probe(bool mirror){
+  try{
+   var item=Latest(mirror);
+   if(item==null||item.draft||item.prerelease||!ValidTag(item.tag_name)||ParseTag(item.tag_name)<=LocalVersion)return null;
+   if(!System.Text.RegularExpressions.Regex.IsMatch(Checksum(item,mirror),"^sha256:[a-f0-9]{64}$"))return null;
+   return item;
+  }catch(Exception){return null;}
+ }
  async void CheckUpdate(bool manual){
   if(checking||installed){
    if(manual)MessageBox.Show(this,installed?"更新已安装，重新打开程序即可生效。":"正在检查或下载更新。");
    return;
   }
   checking=true;
-  string status="选择后才会联网检查，安装前会再次询问。";
+  string status="请选择下载平台，安装前会再次询问。";
   try{
+   ReleaseInfo[] found=null;
+   if(!manual){
+    found=await Task.WhenAll(Task.Run(()=>Probe(true)),Task.Run(()=>Probe(false)));
+    if(found.All(x=>x==null))return;
+    status="发现新版本，选择来源下载。";
+   }
    while(!IsDisposed&&!Disposing){
     DialogResult choice;
-    using(var dialog=SourceDialog(status))choice=dialog.ShowDialog(this);
+    using(var dialog=SourceDialog(status)){
+     if(found!=null){
+      int i=0;
+      foreach(var button in dialog.Controls.OfType<Button>().Take(2)){
+       var item=found[i++];
+       button.Enabled=item!=null;
+       button.Text=button.Text.Replace(" 更新",item==null?" 暂无":" "+item.tag_name);
+      }
+     }
+     choice=dialog.ShowDialog(this);
+    }
     if(choice!=DialogResult.Yes&&choice!=DialogResult.No)return;
     bool gitee=choice==DialogResult.Yes;
     string source=gitee?"Gitee":"GitHub";
     try{
-     var release=await Task.Run(()=>Latest(gitee));
+     var release=found==null?await Task.Run(()=>Latest(gitee)):found[gitee?0:1];
      if(IsDisposed||Disposing)return;
      if(release==null){status=source+" 暂无正式发行版，请选择其他来源。";continue;}
      var version=ParseTag(release.tag_name);
@@ -189,6 +214,8 @@ partial class Desk {
   Install(data,Digest(data),target,LocalVersion);
   var backup=Directory.GetFiles(".",Path.GetFileName(target)+".*.bak").Single();
   if(File.ReadAllText(backup)!="old"||Digest(File.ReadAllBytes(target))!=Digest(File.ReadAllBytes("力学实验室.exe")))throw new Exception("Update");
+  Install(data,Digest(data),target,LocalVersion);
+  if(Digest(File.ReadAllBytes(backup))!=Digest(File.ReadAllBytes(target))||Directory.GetFiles(".",Path.GetFileName(target)+".*.bak").Length!=1)throw new Exception("Backup rotation");
   File.Delete(target);File.Delete(backup);
   Console.WriteLine("Floor and local update OK");
   using(var dialog=SourceDialog("请选择来源")){

@@ -172,7 +172,7 @@ partial class Desk:Form{
   LayoutTools();
   zoomOut=Btn("−",0,34,()=>ZoomBy(.8f,ZoomFocus()));
   zoomIn=Btn("＋",0,34,()=>ZoomBy(1.25f,ZoomFocus()));
-  fit=Btn("适应画布",0,84,FitCanvas);
+  fit=Btn("适应画布",0,84,FitScene);
   foreach(var button in new[]{zoomOut,zoomIn,fit}){
    button.Anchor=AnchorStyles.Top|AnchorStyles.Right;
    button.Top=119;
@@ -537,7 +537,7 @@ partial class Desk:Form{
  }
  static double Dist(PointF a,PointF z){return Math.Sqrt(Math.Pow(a.X-z.X,2)+Math.Pow(a.Y-z.Y,2));}
  float zoom=1,tx,ty;
- bool manualZoom, panning;
+ bool manualZoom, panning,autoFit;
  Point panStart;
  Button zoomOut,zoomIn,fit;
  PointF ZoomFocus(){
@@ -559,8 +559,52 @@ partial class Desk:Form{
   zoom=Math.Max(.05f,Math.Min(5,zoom*factor));
   tx=focus.X-world.X*zoom;
   ty=focus.Y-world.Y*zoom;
+  SetAutoFit(false);
   manualZoom=true;
   Invalidate();
+ }
+ void SetAutoFit(bool enabled){
+  if(autoFit==enabled)return;
+  autoFit=enabled;
+  fit.BackColor=enabled?ink:paper;
+  fit.ForeColor=enabled?paper:ink;
+  fit.Text=enabled?"自动适应":"适应画布";
+ }
+ void FitScene(){
+  if(drag!=0||panning)return;
+  SetAutoFit(!autoFit);
+  manualZoom=!autoFit;
+  Invalidate();
+ }
+ void UpdateFit(){
+  double left=double.PositiveInfinity,right=double.NegativeInfinity,top=left,bottom=right;
+  Action<PointF,float> include=(point,pad)=>{
+   if(!(Math.Abs(point.X)<=1e8&&Math.Abs(point.Y)<=1e8))return;
+   left=Math.Min(left,(double)point.X-pad);right=Math.Max(right,(double)point.X+pad);
+   top=Math.Min(top,(double)point.Y-pad);bottom=Math.Max(bottom,(double)point.Y+pad);
+  };
+  foreach(var rail in rails){
+   include(rail.A,12);include(rail.B,12);
+   if(!rail.Wall)include(rail.At(rail.L/2,-27),68);
+  }
+  foreach(var body in blocks){
+   include(body.Center,Math.Max(forceView.Checked?88:32,(float)body.Radius+36));
+   if(trailView.Checked)foreach(var dot in body.Trail)include(dot,5);
+   if(velocityView.Checked)include(body.Center,190);
+   if(body.P.Force!=0&&!forceView.Checked){
+    var tip=ForceTip(body);
+    include(tip,25);
+    include(new PointF(tip.X+(tip.X<body.Center.X?-1:1)*15*ForceLabel(body).Length,tip.Y),24);
+   }
+  }
+  foreach(var node in points)include(node.Point,18);
+  foreach(var link in connections){include(link.A.Point,16);include(link.B.Point,16);}
+  if(left>right){zoom=1;tx=ty=0;return;}
+  float width=ClientSize.Width-270-CanvasLeft,height=CanvasBottom-153;
+  if(width<=32||height<=32)return;
+  zoom=(float)Math.Min(5,Math.Min((width-32)/(right-left),(height-32)/(bottom-top)));
+  tx=(float)(CanvasLeft+width/2-(left+right)*zoom/2);
+  ty=(float)(153+height/2-(top+bottom)*zoom/2);
  }
  void FitCanvas(){
   manualZoom=false;
@@ -579,6 +623,7 @@ partial class Desk:Form{
   else base.OnMouseWheel(e);
  }
  void BeginPan(Point start){
+  SetAutoFit(false);
   manualZoom=panning=true;
   panStart=start;Capture=true;Cursor=Cursors.SizeAll;
  }
@@ -711,9 +756,12 @@ partial class Desk:Form{
   drag=0;dragAnchor=null;
  }
  const double ForceScale=18;
+ string ForceLabel(Block o){return N(o.P.Force)+" N  "+N(o.P.ForceAngle)+"°";}
  PointF ForceTip(Block o){
   double angle=(o.P.ForceAngle+(o.Air?0:o.R.Angle))*Math.PI/180;
-  return new PointF((float)(o.Center.X+ForceScale*o.P.Force*Math.Cos(angle)),(float)(o.Center.Y-ForceScale*o.P.Force*Math.Sin(angle)));
+  double length=ForceScale*o.P.Force;
+  if(autoFit)length=Math.Max(-200,Math.Min(200,length));
+  return new PointF((float)(o.Center.X+length*Math.Cos(angle)),(float)(o.Center.Y-length*Math.Sin(angle)));
  }
  void DragForce(PointF target){
   if(Dist(target,down)*zoom<3)return;
@@ -792,7 +840,8 @@ partial class Desk:Form{
   if(showComparison)DrawComparison(g,u);
   else if(energyVisible)DrawEnergy(g,u);
   var save=g.Save();g.SetClip(new Rectangle(CanvasLeft,153,u-CanvasLeft-5,CanvasBottom-153));
-  if(drag==0&&!manualZoom){
+  if(autoFit&&drag==0&&!panning)UpdateFit();
+  else if(drag==0&&!manualZoom){
    var pts=rails.SelectMany(a=>new[]{a.A,a.B}).Concat(blocks.Where(o=>o.Air && Math.Abs(o.Flight.X)<3000 && o.Flight.Y<3000).Select(o=>o.Flight)).Concat(connections.SelectMany(c=>new[]{c.A,c.B}).Where(endpoint=>endpoint.Body==null).Select(endpoint=>endpoint.Point)).ToList();
    pts.AddRange(points.Select(point=>point.Point));
    float x=pts.Count==0?0:Math.Min(0,pts.Min(z=>z.X)-CanvasLeft-42);
@@ -803,6 +852,23 @@ partial class Desk:Form{
   g.SetClip(new Rectangle(w-555,119,66,31));
   TextAt(g,(zoom*100).ToString("0")+"%",w-545,126,ink,10);
   g.SetClip(new Rectangle(CanvasLeft,153,u-CanvasLeft-5,CanvasBottom-153));
+  // Draw extreme spans in screen space; GDI+ cannot reliably render tiny scaled fonts.
+  if(zoom<.05f||Math.Abs(tx)>8000000||Math.Abs(ty)>8000000){
+   Func<PointF,PointF> screen=p=>new PointF(p.X*zoom+tx,p.Y*zoom+ty);
+   foreach(var rail in rails)g.DrawLine(Pens.Black,screen(rail.A),screen(rail.B));
+   foreach(var link in connections){
+    var start=screen(link.A.Point);var end=screen(link.B.Point);
+    if(link.Wheel==null)g.DrawLine(Pens.Teal,start,end);
+    else g.DrawLines(Pens.Teal,new[]{start,screen(link.Wheel.Point),end});
+   }
+   foreach(var node in points){var q=screen(node.Point);g.FillEllipse(Brushes.Black,q.X-3,q.Y-3,6,6);}
+   foreach(var body in blocks){
+    var q=screen(body.Center);
+    if(trailView.Checked&&body.Trail.Count>1)g.DrawLines(Pens.Teal,body.Trail.Select(screen).ToArray());
+    g.FillEllipse(Brushes.Firebrick,q.X-4,q.Y-4,8,8);
+   }
+   g.Restore(save);return;
+  }
   g.TranslateTransform(tx,ty);g.ScaleTransform(zoom,zoom);
   foreach(var a in rails){
    var col=a==r&&b==null?red:ink;
@@ -881,7 +947,7 @@ partial class Desk:Form{
    }
    if(o.P.Force!=0&&(!forceView.Checked||drag==8&&o==b)){
     var tip=ForceTip(o);
-    ForceArrow(g,pp,tip.X-pp.X,tip.Y-pp.Y,1,red,N(o.P.Force)+" N  "+N(o.P.ForceAngle)+"°");
+    ForceArrow(g,pp,tip.X-pp.X,tip.Y-pp.Y,1,red,ForceLabel(o));
    }
    if(forceView.Checked&&!(drag==8&&o==b))DrawForces(g,o);
    if(velocityView.Checked)DrawVelocity(g,o);
@@ -1268,13 +1334,27 @@ partial class Desk:Form{
   zoomOut.PerformClick();Refresh();
   if(Math.Abs(zoom-1)>.001)throw new Exception("Zoom out");
   fit.PerformClick();Refresh();
-  if(manualZoom||zoom!=1||tx!=0||ty!=0)throw new Exception("Fit");
+  if(!autoFit||manualZoom||zoom<=1||zoom>5||Dist(ZoomFocus(),new PointF((CanvasLeft+ClientSize.Width-270)/2f,(153+CanvasBottom)/2f))>.01)throw new Exception("Fit");
+  float savedX=tx;
+  b.Flight.X+=60;Refresh();
+  if(!autoFit||Math.Abs(tx-savedX+60*zoom)>.01)throw new Exception("Auto fit motion");
+  b.Flight.X-=60;Refresh();
+  var near=b.Flight;
+  b.P.Force=1000;Refresh();
+  var tip=ForceTip(b);
+  if(!InCanvas(new PointF(tip.X*zoom+tx,tip.Y*zoom+ty)))throw new Exception("Force overflow");
+  b.P.Force=0;
+  points.Add(new LinkEnd{Anchor=near});
+  b.Flight=new PointF(99000000,-99000000);Refresh();
+  if(!(zoom>0)||!InCanvas(new PointF(b.Center.X*zoom+tx,b.Center.Y*zoom+ty)))throw new Exception("Extreme fit");
+  points.Clear();b.Flight=near;Refresh();
+  float fitX=tx,fitY=ty;
   var original=b.Center;
   OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,700,500,0));
   OnMouseMove(new MouseEventArgs(MouseButtons.Left,0,760,530,0));
   OnMouseUp(new MouseEventArgs(MouseButtons.Left,1,760,530,0));
-  if(!manualZoom||panning||tx!=60||ty!=30||b.Center!=original)throw new Exception("Pan");
-  fit.PerformClick();Refresh();
+  if(autoFit||!manualZoom||panning||tx!=fitX+60||ty!=fitY+30||b.Center!=original)throw new Exception("Pan");
+  FitCanvas();Refresh();
   blocks.Clear();rails.Clear();connections.Clear();points.Clear();
   rails.Add(new Rail{A=new PointF(215,440),B=new PointF(865,440)});
   Refresh();
